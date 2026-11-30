@@ -83,6 +83,13 @@ public class AdminController {
             String adminEmail = auth != null ? auth.getName() : "admin@exportrace.pe";
             UserAdminDTO created = userService.createUser(req, adminEmail, request);
             return ResponseEntity.ok(created);
+        } catch (org.springframework.security.access.AccessDeniedException e) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.FORBIDDEN).body(Map.of(
+                    "status", 403,
+                    "error", "Forbidden",
+                    "errorCode", "PRIVILEGE_ESCALATION_BLOCKED",
+                    "message", e.getMessage()
+            ));
         } catch (Exception e) {
             return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
         }
@@ -98,6 +105,13 @@ public class AdminController {
             String adminEmail = auth != null ? auth.getName() : "admin@exportrace.pe";
             UserAdminDTO updated = userService.updateUser(id, req, adminEmail, request);
             return ResponseEntity.ok(updated);
+        } catch (org.springframework.security.access.AccessDeniedException e) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.FORBIDDEN).body(Map.of(
+                    "status", 403,
+                    "error", "Forbidden",
+                    "errorCode", "PRIVILEGE_ESCALATION_BLOCKED",
+                    "message", e.getMessage()
+            ));
         } catch (Exception e) {
             return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
         }
@@ -114,6 +128,13 @@ public class AdminController {
             String adminEmail = auth != null ? auth.getName() : "admin@exportrace.pe";
             UserAdminDTO updated = userService.updateUserStatus(id, activo, adminEmail, request);
             return ResponseEntity.ok(updated);
+        } catch (org.springframework.security.access.AccessDeniedException e) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.FORBIDDEN).body(Map.of(
+                    "status", 403,
+                    "error", "Forbidden",
+                    "errorCode", "PRIVILEGE_ESCALATION_BLOCKED",
+                    "message", e.getMessage()
+            ));
         } catch (Exception e) {
             return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
         }
@@ -131,6 +152,13 @@ public class AdminController {
             return ResponseEntity.ok(Map.of(
                     "message", "Contraseña restablecida exitosamente para el usuario " + updated.getEmail(),
                     "user", updated
+            ));
+        } catch (org.springframework.security.access.AccessDeniedException e) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.FORBIDDEN).body(Map.of(
+                    "status", 403,
+                    "error", "Forbidden",
+                    "errorCode", "PRIVILEGE_ESCALATION_BLOCKED",
+                    "message", e.getMessage()
             ));
         } catch (Exception e) {
             return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
@@ -175,6 +203,13 @@ public class AdminController {
             String adminEmail = auth != null ? auth.getName() : "admin@exportrace.pe";
             RoleDTO updated = roleService.updateRolePermissions(id, req.getPermissions(), adminEmail, request);
             return ResponseEntity.ok(updated);
+        } catch (org.springframework.security.access.AccessDeniedException e) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.FORBIDDEN).body(Map.of(
+                    "status", 403,
+                    "error", "Forbidden",
+                    "errorCode", "PRIVILEGE_ESCALATION_BLOCKED",
+                    "message", e.getMessage()
+            ));
         } catch (Exception e) {
             return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
         }
@@ -191,6 +226,13 @@ public class AdminController {
             String adminEmail = auth != null ? auth.getName() : "admin@exportrace.pe";
             RoleDTO updated = roleService.updateRoleStatus(id, activo, adminEmail, request);
             return ResponseEntity.ok(updated);
+        } catch (org.springframework.security.access.AccessDeniedException e) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.FORBIDDEN).body(Map.of(
+                    "status", 403,
+                    "error", "Forbidden",
+                    "errorCode", "PRIVILEGE_ESCALATION_BLOCKED",
+                    "message", e.getMessage()
+            ));
         } catch (Exception e) {
             return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
         }

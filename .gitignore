@@ -9,8 +9,25 @@ target/
 *.db
 *.db.bak
 *.db-journal
+*.db-shm
+*.db-wal
 *.sqlite
 *.sqlite3
+
+# Database Snapshots, Dumps, Backups, Render Exports & Reconciliation Data with Real Users/Hashes/Sessions
+database/mysql/03_migrated_data_snapshot.sql
+database/mysql/PRE_RC2/
+database/mysql/POST_RC2/
+database/mysql/smarterasp/02_data_smarterasp.sql
+database/mysql/smarterasp/08_reconcile_render_post_ext11_smarterasp.sql
+database/mysql/smarterasp/render_reconciliation_output/
+database/postgresql/cpanel/02_data_postgresql.sql
+*ExporTrace_MySQL_*.sql
+*backup*.sql
+*dump*.sql
+*snapshot*.sql
+*.sql.gz
+*.sql.zip
 
 # Uploaded Evidence & Static Storage (Keep folder structure if needed)
 uploads/*

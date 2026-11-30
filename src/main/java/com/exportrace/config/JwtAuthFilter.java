@@ -3,8 +3,10 @@ package com.exportrace.config;
 import com.exportrace.entity.Permission;
 import com.exportrace.entity.User;
 import com.exportrace.entity.UserModuleAccess;
+import com.exportrace.entity.UserSession;
 import com.exportrace.repository.UserModuleAccessRepository;
 import com.exportrace.repository.UserRepository;
+import com.exportrace.repository.UserSessionRepository;
 import com.exportrace.util.JwtUtil;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -36,6 +38,9 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     @Autowired
     private UserModuleAccessRepository userModuleAccessRepository;
 
+    @Autowired
+    private UserSessionRepository userSessionRepository;
+
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String uri = request.getRequestURI();
@@ -52,6 +57,24 @@ public class JwtAuthFilter extends OncePerRequestFilter {
             String token = authHeader.substring(7);
 
             if (jwtUtil.validateToken(token)) {
+                String sessionId = jwtUtil.getSessionIdFromToken(token);
+                if (sessionId != null && !sessionId.isBlank()) {
+                    Optional<UserSession> sessionOpt = userSessionRepository.findById(sessionId);
+                    if (sessionOpt.isPresent()) {
+                        UserSession session = sessionOpt.get();
+                        if ("REVOKED".equalsIgnoreCase(session.getStatus())) {
+                            sendUnauthorizedError(response, request.getRequestURI(), "SESSION_REVOKED",
+                                    "SESSION_REVOKED: " + (session.getRevocationReason() != null ? session.getRevocationReason() : "La sesión fue revocada por cambio de permisos o seguridad."));
+                            return;
+                        }
+                        if ("EXPIRED".equalsIgnoreCase(session.getStatus())) {
+                            sendUnauthorizedError(response, request.getRequestURI(), "SESSION_EXPIRED",
+                                    "SESSION_EXPIRED: " + (session.getRevocationReason() != null ? session.getRevocationReason() : "La sesión ha expirado."));
+                            return;
+                        }
+                    }
+                }
+
                 String email = jwtUtil.getEmailFromToken(token);
 
                 if (email != null && SecurityContextHolder.getContext().getAuthentication() == null) {
@@ -89,12 +112,34 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                                     email, null, authorities);
                             authToken.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
                             SecurityContextHolder.getContext().setAuthentication(authToken);
+                        } else {
+                            sendUnauthorizedError(response, request.getRequestURI(), "SESSION_REVOKED",
+                                    "SESSION_REVOKED: La cuenta de usuario se encuentra desactivada.");
+                            return;
                         }
                     }
+                }
+            } else if (jwtUtil.isTokenExpired(token)) {
+                String uri = request.getRequestURI();
+                if (uri != null && !uri.startsWith("/api/auth/") && !uri.startsWith("/api/public/") && !uri.equals("/api/health")) {
+                    sendUnauthorizedError(response, uri, "JWT_EXPIRED",
+                            "JWT_EXPIRED: El token de acceso ha expirado. Se requiere renovación mediante refresh token.");
+                    return;
                 }
             }
         }
 
         filterChain.doFilter(request, response);
+    }
+
+    private void sendUnauthorizedError(HttpServletResponse response, String path, String errorCode, String message) throws IOException {
+        response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+        response.setContentType("application/json;charset=UTF-8");
+        String safeMsg = message != null ? message.replace("\"", "\\\"") : "No autorizado";
+        String safePath = path != null ? path.replace("\"", "\\\"") : "";
+        response.getWriter().write(String.format(
+                "{\"status\":401,\"error\":\"%s\",\"errorCode\":\"%s\",\"message\":\"%s\",\"path\":\"%s\"}",
+                errorCode, errorCode, safeMsg, safePath
+        ));
     }
 }

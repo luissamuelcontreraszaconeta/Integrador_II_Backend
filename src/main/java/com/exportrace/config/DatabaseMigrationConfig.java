@@ -24,19 +24,29 @@ public class DatabaseMigrationConfig {
 
     @PostConstruct
     public void migrateSchemaIfNeeded() {
-        try (Connection conn = dataSource.getConnection();
-             Statement stmt = conn.createStatement()) {
+        try (Connection conn = dataSource.getConnection()) {
+            String dbProduct = conn.getMetaData().getDatabaseProductName();
+            String jdbcUrl = conn.getMetaData().getURL();
+            boolean isSqlite = (dbProduct != null && dbProduct.toLowerCase().contains("sqlite"))
+                    || (jdbcUrl != null && jdbcUrl.toLowerCase().startsWith("jdbc:sqlite"));
 
-            stmt.execute("PRAGMA busy_timeout = 10000;");
-            stmt.execute("PRAGMA journal_mode = WAL;");
+            if (!isSqlite) {
+                log.info("[DatabaseMigration] Relational engine detected: '{}' ({}). Skipping SQLite-only PRAGMA/sqlite_master schema repair.", dbProduct, jdbcUrl);
+                return;
+            }
 
-            migrateNotificationsTable(stmt);
-            migrateQaEvidencesTable(stmt);
-            migrateLotsTable(stmt);
-            migrateQualityInspectionsTable(stmt);
-            migrateDocumentsTable(stmt);
-            migrateIncidentReportsTable(stmt);
-            migrateServiceRequestsTable(stmt);
+            try (Statement stmt = conn.createStatement()) {
+                stmt.execute("PRAGMA busy_timeout = 10000;");
+                stmt.execute("PRAGMA journal_mode = WAL;");
+
+                migrateNotificationsTable(stmt);
+                migrateQaEvidencesTable(stmt);
+                migrateLotsTable(stmt);
+                migrateQualityInspectionsTable(stmt);
+                migrateDocumentsTable(stmt);
+                migrateIncidentReportsTable(stmt);
+                migrateServiceRequestsTable(stmt);
+            }
 
         } catch (Exception e) {
             log.error("[DatabaseMigration] Error during schema migration check: {}", e.getMessage(), e);
