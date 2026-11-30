@@ -63,7 +63,7 @@ jobs:
           cache: maven
           cache-dependency-path: pom.xml
 
-      - name: Execute Backend Test Suite (177 Tests: MySQL 8 + PostgreSQL 16 + SQLite)
+      - name: Execute Backend Test Suite (177 Tests - MySQL 8, PostgreSQL 16 & SQLite)
         run: mvn -B clean test
 
       - name: Package Backend Spring Boot JAR
