@@ -46,7 +46,7 @@ public class IncidentReport {
     private String reporterRole;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "category", nullable = false, length = 40)
+    @Column(name = "category", nullable = false, length = 40, columnDefinition = "VARCHAR(40)")
     private IncidentCategory category;
 
     @Column(name = "summary", nullable = false, length = 200)
@@ -56,19 +56,19 @@ public class IncidentReport {
     private String description;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "impact", nullable = false, length = 20)
+    @Column(name = "impact", nullable = false, length = 20, columnDefinition = "VARCHAR(20)")
     private IncidentImpact impact;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "urgency", nullable = false, length = 20)
+    @Column(name = "urgency", nullable = false, length = 20, columnDefinition = "VARCHAR(20)")
     private IncidentUrgency urgency;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "priority", nullable = false, length = 20)
+    @Column(name = "priority", nullable = false, length = 20, columnDefinition = "VARCHAR(20)")
     private IncidentPriority priority;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 30)
+    @Column(name = "status", nullable = false, length = 30, columnDefinition = "VARCHAR(30)")
     private IncidentStatus status = IncidentStatus.REPORTED;
 
     @Column(name = "module", length = 60)
@@ -103,7 +103,7 @@ public class IncidentReport {
     private LocalDateTime jiraLastSyncAt;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "sync_status", nullable = false, length = 30)
+    @Column(name = "sync_status", nullable = false, length = 30, columnDefinition = "VARCHAR(30)")
     private JiraSyncStatus syncStatus = JiraSyncStatus.PENDING;
 
     @Column(name = "sync_attempts", nullable = false)
@@ -138,7 +138,7 @@ public class IncidentReport {
     private String source = "MANUAL_SUPPORT";
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "work_continuity", length = 40)
+    @Column(name = "work_continuity", length = 40, columnDefinition = "VARCHAR(40)")
     private WorkContinuity workContinuity;
 
     @Column(name = "action_attempted", length = 200)

@@ -59,13 +59,25 @@ public class AuthController {
             return ResponseEntity.ok(response);
         } catch (Exception e) {
             String error = e.getMessage() != null ? e.getMessage() : "Error al renovar sesión";
-            if (error.startsWith("SESSION_IDLE_EXPIRED") || error.startsWith("SESSION_ABSOLUTE_EXPIRED") || error.startsWith("SESSION_REVOKED")) {
+            if (error.startsWith("SESSION_REVOKED")) {
                 return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of(
-                        "error", "SESSION_EXPIRED",
+                        "error", "SESSION_REVOKED",
+                        "errorCode", "SESSION_REVOKED",
                         "message", error
                 ));
             }
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", error));
+            if (error.startsWith("SESSION_IDLE_EXPIRED") || error.startsWith("SESSION_ABSOLUTE_EXPIRED")) {
+                return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of(
+                        "error", "SESSION_EXPIRED",
+                        "errorCode", "SESSION_EXPIRED",
+                        "message", error
+                ));
+            }
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of(
+                    "error", "INVALID_REFRESH_TOKEN",
+                    "errorCode", "INVALID_REFRESH_TOKEN",
+                    "message", error
+            ));
         }
     }
 

@@ -7,7 +7,7 @@ public class SuperAdminSettingsDTO {
     private int auditRetentionDays = 365;
     private boolean maintenanceMode = false;
     private String systemVersion = "ExporTrace v2.6-RBAC-Enterprise";
-    private String databaseEngine = "SQLite (exportrace.db)";
+    private String databaseEngine = "PostgreSQL (UTF-8 / ACID)";
     private String activeSecurityProfile = "Strict RBAC + Real-Time Method Security";
 
     public SuperAdminSettingsDTO() {}

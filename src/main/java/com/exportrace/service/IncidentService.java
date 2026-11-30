@@ -89,8 +89,22 @@ public class IncidentService {
                 ? storeIncidentAttachment(attachmentFile)
                 : null;
 
-        LocalCreationContext localContext = transactionTemplate.execute(status ->
-                saveLocalIncidentInTransaction(req, storedAttachment, userEmail, httpRequest));
+        LocalCreationContext localContext = null;
+        int maxRetries = 5;
+        for (int attempt = 1; attempt <= maxRetries; attempt++) {
+            try {
+                localContext = transactionTemplate.execute(status ->
+                        saveLocalIncidentInTransaction(req, storedAttachment, userEmail, httpRequest));
+                break;
+            } catch (DataIntegrityViolationException dive) {
+                log.warn("[IncidentService] Collision detected on incident code generation (attempt {}/{}). Retrying in fresh transaction...",
+                        attempt, maxRetries);
+                if (attempt == maxRetries) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT,
+                            "Conflicto de concurrencia al generar el código único de incidencia. Por favor intente nuevamente.");
+                }
+            }
+        }
 
         if (localContext == null || localContext.dto == null) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
@@ -192,72 +206,59 @@ public class IncidentService {
         LocalDateTime now = LocalDateTime.now();
 
         // 6. Construir entidad IncidentReport con protección de unicidad en code y correlationId
-        IncidentReport saved = null;
-        int maxRetries = 5;
-        for (int attempt = 1; attempt <= maxRetries; attempt++) {
-            String correlationId = generateUniqueCorrelationId();
-            String code = generateUniqueIncidentCode();
+        String correlationId = generateUniqueCorrelationId();
+        String code = generateUniqueIncidentCode();
 
-            IncidentReport incident = new IncidentReport();
-            incident.setCode(code);
-            incident.setCorrelationId(correlationId);
-            incident.setReporterUser(reporter);
-            incident.setReporterUsername(fullName);
-            incident.setReporterEmail(reporter.getEmail());
-            incident.setReporterRole(roleName);
-            incident.setCategory(req.getCategory());
-            incident.setSummary(req.getSummary().trim());
-            incident.setDescription(req.getDescription().trim());
-            incident.setImpact(req.getImpact());
-            incident.setUrgency(urgency);
-            incident.setWorkContinuity(req.getWorkContinuity());
-            incident.setPriority(priority);
-            incident.setStatus(IncidentStatus.REPORTED);
-            incident.setSyncStatus(JiraSyncStatus.PENDING);
-            incident.setSyncAttempts(0);
-            incident.setModule(resolvedModule);
-            incident.setRoute(resolvedRoute);
-            incident.setRelatedLot(relatedLot);
-            String resolvedLotCode = relatedLot != null ? relatedLot.getCodigo()
-                    : (req.getLotCode() != null && !req.getLotCode().isBlank() ? req.getLotCode().trim() : null);
-            incident.setLotCodeSnapshot(resolvedLotCode);
+        IncidentReport incident = new IncidentReport();
+        incident.setCode(code);
+        incident.setCorrelationId(correlationId);
+        incident.setReporterUser(reporter);
+        incident.setReporterUsername(fullName);
+        incident.setReporterEmail(reporter.getEmail());
+        incident.setReporterRole(roleName);
+        incident.setCategory(req.getCategory());
+        incident.setSummary(req.getSummary().trim());
+        incident.setDescription(req.getDescription().trim());
+        incident.setImpact(req.getImpact());
+        incident.setUrgency(urgency);
+        incident.setWorkContinuity(req.getWorkContinuity());
+        incident.setPriority(priority);
+        incident.setStatus(IncidentStatus.REPORTED);
+        incident.setSyncStatus(JiraSyncStatus.PENDING);
+        incident.setSyncAttempts(0);
+        incident.setModule(resolvedModule);
+        incident.setRoute(resolvedRoute);
+        incident.setRelatedLot(relatedLot);
+        String resolvedLotCode = relatedLot != null ? relatedLot.getCodigo()
+                : (req.getLotCode() != null && !req.getLotCode().isBlank() ? req.getLotCode().trim() : null);
+        incident.setLotCodeSnapshot(resolvedLotCode);
 
-            String resolvedSource = (req.getSource() != null && "CONTEXTUAL_ERROR".equalsIgnoreCase(req.getSource().trim()))
-                    ? "CONTEXTUAL_ERROR"
-                    : "MANUAL_SUPPORT";
-            incident.setSource(resolvedSource);
-            incident.setActionAttempted(trimOrNull(req.getActionAttempted()));
-            incident.setHttpStatus(req.getHttpStatus());
-            incident.setErrorCode(trimOrNull(req.getErrorCode()));
-            incident.setTechnicalRequestId(trimOrNull(req.getTechnicalRequestId()));
-            incident.setSanitizedErrorMessage(trimOrNull(req.getSanitizedErrorMessage()));
+        String resolvedSource = (req.getSource() != null && "CONTEXTUAL_ERROR".equalsIgnoreCase(req.getSource().trim()))
+                ? "CONTEXTUAL_ERROR"
+                : "MANUAL_SUPPORT";
+        incident.setSource(resolvedSource);
+        incident.setActionAttempted(trimOrNull(req.getActionAttempted()));
+        incident.setHttpStatus(req.getHttpStatus());
+        incident.setErrorCode(trimOrNull(req.getErrorCode()));
+        incident.setTechnicalRequestId(trimOrNull(req.getTechnicalRequestId()));
+        incident.setSanitizedErrorMessage(trimOrNull(req.getSanitizedErrorMessage()));
 
-            if (storedAttachment != null) {
-                incident.setAttachmentOriginalName(storedAttachment.originalFileName());
-                incident.setAttachmentStoredPath(storedAttachment.relativeStoragePath());
-                incident.setAttachmentMimeType(storedAttachment.mimeType());
-                incident.setAttachmentSize(storedAttachment.fileSize());
-                incident.setAttachmentSha256(storedAttachment.sha256());
-                incident.setJiraAttachmentSynced(false);
-            }
-
-            incident.setCreatedAt(now);
-            incident.setUpdatedAt(now);
-            incident.setSlaFirstResponseTargetAt(incidentPriorityService.calculateFirstResponseTarget(now, priority));
-            incident.setSlaResolutionTargetAt(incidentPriorityService.calculateResolutionTarget(now, priority));
-            incident.setSlaBreached(false);
-
-            try {
-                saved = incidentReportRepository.saveAndFlush(incident);
-                break;
-            } catch (DataIntegrityViolationException dive) {
-                log.warn("[IncidentService] Collision detected on incident code '{}' (attempt {}/{}). Retrying...", code, attempt, maxRetries);
-                if (attempt == maxRetries) {
-                    throw new ResponseStatusException(HttpStatus.CONFLICT,
-                            "Conflicto de concurrencia al generar el código único de incidencia. Por favor intente nuevamente.");
-                }
-            }
+        if (storedAttachment != null) {
+            incident.setAttachmentOriginalName(storedAttachment.originalFileName());
+            incident.setAttachmentStoredPath(storedAttachment.relativeStoragePath());
+            incident.setAttachmentMimeType(storedAttachment.mimeType());
+            incident.setAttachmentSize(storedAttachment.fileSize());
+            incident.setAttachmentSha256(storedAttachment.sha256());
+            incident.setJiraAttachmentSynced(false);
         }
+
+        incident.setCreatedAt(now);
+        incident.setUpdatedAt(now);
+        incident.setSlaFirstResponseTargetAt(incidentPriorityService.calculateFirstResponseTarget(now, priority));
+        incident.setSlaResolutionTargetAt(incidentPriorityService.calculateResolutionTarget(now, priority));
+        incident.setSlaBreached(false);
+
+        IncidentReport saved = incidentReportRepository.saveAndFlush(incident);
 
         // 7. Emitir auditoría inmutable INCIDENT_CREATED (sin almacenar descripción completa sensible)
         String auditMetadata = String.format("code=%s, category=%s (%s), impact=%s, urgency=%s, priority=%s, status=%s, syncStatus=%s",

@@ -20,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 @Service
@@ -82,8 +83,27 @@ public class UserService {
             throw new RuntimeException("El correo ya se encuentra registrado: " + req.getEmail());
         }
 
+        User admin = userRepository.findByEmail(adminEmail).orElse(null);
+        Long adminId = admin != null ? admin.getId() : null;
+        String adminName = admin != null ? admin.getNombre() : "ADMIN";
+        String adminRole = admin != null && admin.getRole() != null ? admin.getRole().getNombre() : "ADMINISTRADOR";
+        boolean actorIsSuperAdmin = "SUPERADMIN".equalsIgnoreCase(adminRole);
+
         Role role = roleRepository.findByNombre(req.getRol().toUpperCase())
                 .orElseThrow(() -> new RuntimeException("Rol no válido o inexistente: " + req.getRol()));
+
+        // BR-01: ADMINISTRADOR no puede crear usuarios con rol SUPERADMIN
+        if (!actorIsSuperAdmin && "SUPERADMIN".equalsIgnoreCase(role.getNombre())) {
+            auditService.logAction(
+                    adminId, adminName, adminRole,
+                    "PRIVILEGE_ESCALATION_BLOCKED", "SEGURIDAD", "User", req.getEmail(),
+                    "Intento bloqueado de crear usuario con rol SUPERADMIN por actor " + adminRole,
+                    null, "SUPERADMIN", "DENEGADO", request
+            );
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "Acceso denegado: El rol ADMINISTRADOR no está autorizado para crear usuarios con privilegios SUPERADMIN."
+            );
+        }
 
         if (Boolean.FALSE.equals(role.getActivo())) {
             throw new RuntimeException("No se puede asignar un rol inactivo: " + role.getNombre());
@@ -100,11 +120,6 @@ public class UserService {
         user.setFechaCreacion(LocalDateTime.now());
 
         User saved = userRepository.save(user);
-
-        User admin = userRepository.findByEmail(adminEmail).orElse(null);
-        Long adminId = admin != null ? admin.getId() : null;
-        String adminName = admin != null ? admin.getNombre() : "ADMIN";
-        String adminRole = admin != null && admin.getRole() != null ? admin.getRole().getNombre() : "ADMINISTRADOR";
 
         auditService.logAction(
                 adminId,
@@ -129,11 +144,43 @@ public class UserService {
         User user = userRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("Usuario no encontrado con ID: " + id));
 
+        User admin = userRepository.findByEmail(adminEmail).orElse(null);
+        Long adminId = admin != null ? admin.getId() : null;
+        String adminName = admin != null ? admin.getNombre() : "ADMIN";
+        String adminRole = admin != null && admin.getRole() != null ? admin.getRole().getNombre() : "ADMINISTRADOR";
+        boolean actorIsSuperAdmin = "SUPERADMIN".equalsIgnoreCase(adminRole);
+
         String prevRole = user.getRole() != null ? user.getRole().getNombre() : "";
         String prevStatus = user.getEstado();
         String prevSnapshot = "Nombre: " + user.getNombre() + ", Rol: " + prevRole + ", Estado: " + prevStatus;
 
+        // BR-01: ADMINISTRADOR no puede modificar a un usuario que posee el rol SUPERADMIN
+        if (!actorIsSuperAdmin && "SUPERADMIN".equalsIgnoreCase(prevRole)) {
+            auditService.logAction(
+                    adminId, adminName, adminRole,
+                    "PRIVILEGE_ESCALATION_BLOCKED", "SEGURIDAD", "User", String.valueOf(user.getId()),
+                    "Intento bloqueado de modificar cuenta SUPERADMIN (" + user.getEmail() + ") por actor " + adminRole,
+                    prevSnapshot, null, "DENEGADO", request
+            );
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "Acceso denegado: El rol ADMINISTRADOR no puede modificar cuentas con privilegios SUPERADMIN."
+            );
+        }
+
         if (req.getRol() != null && !req.getRol().isBlank() && !req.getRol().equalsIgnoreCase(prevRole)) {
+            // BR-01: ADMINISTRADOR no puede elevar sus privilegios ni los de terceros a SUPERADMIN
+            if (!actorIsSuperAdmin && "SUPERADMIN".equalsIgnoreCase(req.getRol().trim())) {
+                auditService.logAction(
+                        adminId, adminName, adminRole,
+                        "PRIVILEGE_ESCALATION_BLOCKED", "SEGURIDAD", "User", String.valueOf(user.getId()),
+                        "Intento bloqueado de escalar privilegios a SUPERADMIN para usuario " + user.getEmail(),
+                        prevRole, "SUPERADMIN", "DENEGADO", request
+                );
+                throw new org.springframework.security.access.AccessDeniedException(
+                        "Acceso denegado: No está autorizado para asignar o escalar privilegios al rol SUPERADMIN."
+                );
+            }
+
             // Check if user is last active admin
             if ("ADMINISTRADOR".equalsIgnoreCase(prevRole) && Boolean.TRUE.equals(user.getActivo())) {
                 long activeAdmins = userRepository.countByRoleNombreAndActivoTrue("ADMINISTRADOR");
@@ -173,11 +220,6 @@ public class UserService {
 
         User saved = userRepository.save(user);
 
-        User admin = userRepository.findByEmail(adminEmail).orElse(null);
-        Long adminId = admin != null ? admin.getId() : null;
-        String adminName = admin != null ? admin.getNombre() : "ADMIN";
-        String adminRole = admin != null && admin.getRole() != null ? admin.getRole().getNombre() : "ADMINISTRADOR";
-
         String newRole = saved.getRole() != null ? saved.getRole().getNombre() : "";
         String newSnapshot = "Nombre: " + saved.getNombre() + ", Rol: " + newRole + ", Estado: " + saved.getEstado();
 
@@ -211,6 +253,25 @@ public class UserService {
         User user = userRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("Usuario no encontrado con ID: " + id));
 
+        User admin = userRepository.findByEmail(adminEmail).orElse(null);
+        Long adminId = admin != null ? admin.getId() : null;
+        String adminName = admin != null ? admin.getNombre() : "ADMIN";
+        String adminRole = admin != null && admin.getRole() != null ? admin.getRole().getNombre() : "ADMINISTRADOR";
+        boolean actorIsSuperAdmin = "SUPERADMIN".equalsIgnoreCase(adminRole);
+
+        // BR-01: ADMINISTRADOR no puede desactivar o modificar estado de un SUPERADMIN
+        if (!actorIsSuperAdmin && user.getRole() != null && "SUPERADMIN".equalsIgnoreCase(user.getRole().getNombre())) {
+            auditService.logAction(
+                    adminId, adminName, adminRole,
+                    "PRIVILEGE_ESCALATION_BLOCKED", "SEGURIDAD", "User", String.valueOf(user.getId()),
+                    "Intento bloqueado de cambiar estado de cuenta SUPERADMIN (" + user.getEmail() + ") por actor " + adminRole,
+                    user.getEstado(), null, "DENEGADO", request
+            );
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "Acceso denegado: El rol ADMINISTRADOR no puede modificar el estado de cuentas SUPERADMIN."
+            );
+        }
+
         if (Boolean.FALSE.equals(activo) && user.getRole() != null && "ADMINISTRADOR".equalsIgnoreCase(user.getRole().getNombre())) {
             long activeAdmins = userRepository.countByRoleNombreAndActivoTrue("ADMINISTRADOR");
             if (activeAdmins <= 1) {
@@ -222,11 +283,6 @@ public class UserService {
         user.setActivo(activo);
         User saved = userRepository.save(user);
         String newStatus = saved.getEstado();
-
-        User admin = userRepository.findByEmail(adminEmail).orElse(null);
-        Long adminId = admin != null ? admin.getId() : null;
-        String adminName = admin != null ? admin.getNombre() : "ADMIN";
-        String adminRole = admin != null && admin.getRole() != null ? admin.getRole().getNombre() : "ADMINISTRADOR";
 
         if (Boolean.FALSE.equals(activo)) {
             sessionService.revokeAllUserSessions(saved.getId(), "CUENTA_DESACTIVADA", adminName, request);
@@ -255,17 +311,36 @@ public class UserService {
         User user = userRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("Usuario no encontrado con ID: " + id));
 
+        User admin = userRepository.findByEmail(adminEmail).orElse(null);
+        Long adminId = admin != null ? admin.getId() : null;
+        String adminName = admin != null ? admin.getNombre() : "ADMIN";
+        String adminRole = admin != null && admin.getRole() != null ? admin.getRole().getNombre() : "ADMINISTRADOR";
+        boolean actorIsSuperAdmin = "SUPERADMIN".equalsIgnoreCase(adminRole);
+
+        // BR-01: ADMINISTRADOR no puede restablecer contraseñas de usuarios privilegiados fuera de su ámbito (SUPERADMIN u otros ADMINISTRADORES distintos de sí mismo)
+        String targetRole = user.getRole() != null ? user.getRole().getNombre() : "";
+        boolean isTargetSuperAdmin = "SUPERADMIN".equalsIgnoreCase(targetRole);
+        boolean isTargetOtherAdmin = "ADMINISTRADOR".equalsIgnoreCase(targetRole)
+                && (admin == null || !Objects.equals(admin.getId(), user.getId()));
+
+        if (!actorIsSuperAdmin && (isTargetSuperAdmin || isTargetOtherAdmin)) {
+            auditService.logAction(
+                    adminId, adminName, adminRole,
+                    "PRIVILEGE_ESCALATION_BLOCKED", "SEGURIDAD", "User", String.valueOf(user.getId()),
+                    "Intento bloqueado de restablecer contraseña de cuenta privilegiada fuera de ámbito (" + user.getEmail() + ", Rol: " + targetRole + ")",
+                    null, null, "DENEGADO", request
+            );
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "Acceso denegado: No está autorizado para restablecer contraseñas de cuentas privilegiadas fuera de su ámbito (" + targetRole + ")."
+            );
+        }
+
         String newPlainPassword = (req != null && req.getNewPassword() != null && !req.getNewPassword().isBlank())
                 ? req.getNewPassword()
                 : "ExporTrace" + ((int) (Math.random() * 9000) + 1000);
 
         user.setPasswordHash(passwordEncoder.encode(newPlainPassword));
         User saved = userRepository.save(user);
-
-        User admin = userRepository.findByEmail(adminEmail).orElse(null);
-        Long adminId = admin != null ? admin.getId() : null;
-        String adminName = admin != null ? admin.getNombre() : "ADMIN";
-        String adminRole = admin != null && admin.getRole() != null ? admin.getRole().getNombre() : "ADMINISTRADOR";
 
         sessionService.revokeAllUserSessions(saved.getId(), "RESTABLECIMIENTO_CONTRASENA", adminName, request);
 

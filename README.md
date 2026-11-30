@@ -1,264 +1,592 @@
-# ExporTrace — Documentación Técnica del Backend (REST API)
+# ExporTrace — Backend REST API (Spring Boot 3.2.5 / Java 21)
 
-Este directorio contiene el código fuente de la API REST del backend de **ExporTrace**, construida sobre **Java 21** y **Spring Boot 3**, utilizando **SQLite** como motor de persistencia relacional autocontenido.
-
----
-
-## 🛠️ 1. Stack Tecnológico
-
-Las dependencias y tecnologías utilizadas en este proyecto se encuentran definidas en `pom.xml`:
-
-| Tecnología | Versión | Propósito en el Proyecto |
-| :--- | :--- | :--- |
-| **Java JDK** | `21` | Lenguaje de programación base con características modernas. |
-| **Spring Boot** | `3.2.5` | Framework principal para desarrollo de aplicaciones web y REST APIs. |
-| **Spring Web** | `3.2.5` | Creación de controladores REST y serialización JSON (Jackson). |
-| **Spring Data JPA** | `3.2.5` | Abstracción de acceso a datos y mapeo objeto-relacional (ORM). |
-| **Spring Security** | `3.2.5` | Seguridad web, autenticación sin estado y autorización por roles (RBAC). |
-| **JJWT** | `0.11.5` | Creación, firma y verificación de tokens de seguridad JWT. |
-| **SQLite JDBC** | `3.45.1.0` | Driver JDBC oficial para la conexión con el archivo de base de datos SQLite. |
-| **Hibernate Dialects**| `6.4.4.Final`| Dialecto comunitario Hibernate para dialectos relacionales SQLite. |
-| **Bean Validation** | `3.2.5` | Validación de restricciones en DTOs y entidades de entrada. |
+[![ExporTrace CI](https://github.com/luissamuelcontreraszaconeta/Integrador_II_Backend/actions/workflows/ci.yml/badge.svg)](https://github.com/luissamuelcontreraszaconeta/Integrador_II_Backend/actions/workflows/ci.yml)
 
 ---
 
-## 🏗️ 2. Arquitectura por Capas
+## 1. Nombre, Descripción y Propósito de ExporTrace
 
-El backend sigue una arquitectura multicapa estrictamente desacoplada:
+**ExporTrace** es un sistema empresarial de **trazabilidad hidrobiológica y certificación sanitaria de exportación** diseñado para controlar de extremo a extremo el ciclo operativo de lotes de productos hidrobiológicos congelados y frescos (pota, langostino, concha de abanico), desde su recepción y registro en planta de procesamiento hasta su inspección organoléptica de calidad (QA), monitoreo de cadena de frío, gestión documental con integridad criptográfica SHA-256, certificación sanitaria oficial ante **SANIPES**, autorización de despacho internacional y verificación pública mediante código QR.
 
-```text
-Controller (HTTP REST)
-    ↓
-Service (Lógica de Negocio y Trazabilidad)
-    ↓
-Repository (Interfaces Spring Data JPA)
-    ↓
-Entity (Mapeo Relacional Hibernate)
-    ↓
-Database (SQLite / exportrace.db)
-```
-
-### Organización del Código (`src/main/java/com/exportrace/`):
-- **`config/`**: Configuración de Spring Security, reglas CORS y seudónimo de datos iniciales (`DataInitializer`).
-- **`controller/`**: Endpoints REST que reciben peticiones HTTP y retornan DTOs JSON.
-- **`dto/`**: Objetos de transferencia de datos de entrada/salida para desacoplar las entidades de la API.
-- **`entity/`**: 11 entidades relacionales JPA anotadas con `@Entity` y `@Table`.
-- **`exception/`**: Manejo centralizado de excepciones con respuestas estructuradas (`GlobalExceptionHandler`).
-- **`repository/`**: Repositorios de datos que extienden de `JpaRepository<T, ID>`.
-- **`security/`**: Filtro de inspección JWT (`JwtAuthFilter`) y utilidades criptográficas (`JwtUtil`).
-- **`service/`**: Capa de negocio donde se ejecutan las validaciones y los registros inmutables de auditoría en `LotHistory`.
+Además del núcleo de trazabilidad, el backend incorpora:
+- **Gobierno de Seguridad RBAC y Sesiones**: Autenticación JWT con sesiones auditadas en base de datos, control granular de 6 roles y 23 permisos (`65` asignaciones iniciales), políticas dinámicas de inactividad/duración por rol, revocación inmediata de sesiones ante cambios de privilegios y prevención estricta contra escalamiento de privilegios (`PRIVILEGE_ESCALATION_BLOCKED`).
+- **Mesa de Ayuda ITIL v4 e Integración con Jira Service Management Cloud**: Gestión de incidencias manuales y contextuales (con cálculo determinístico de prioridad `P1`–`P4` y objetivos SLA) y catálogo de 6 solicitudes de servicio (`SR-INF-01` a `SR-INF-04`, `SR-ACC-01`, `SR-ACC-02`) con arquitectura resiliente *Store-and-Forward* y sincronización bidireccional con Jira Service Management.
+- **Persistencia Relacional Multi-Perfil (`mysql`, `postgresql`, `sqlite`)**: Con **MySQL 8.0.46 (SmarterASP.NET)** como motor objetivo del despliegue principal para el Release Candidate `v1.0.0-rc.2`, conservando los perfiles de contingencia **PostgreSQL** y desarrollo local/rollback **SQLite**.
 
 ---
 
-## 💾 3. Base de Datos SQLite (`exportrace.db`)
+## 2. Arquitectura Tecnológica y Diagrama Mermaid
 
-El sistema utiliza la base de datos autocontenida `exportrace.db` ubicada en la raíz del proyecto. No requiere la instalación previa de motores externos como MySQL o PostgreSQL.
+El backend implementa una arquitectura multicapa desacoplada sobre **Spring Boot 3.2.5** y **Java 21**, con filtros de seguridad dedicados para autenticación JWT (`JwtAuthFilter`) y monitoreo Prometheus (`MonitoringTokenAuthFilter`), capa transaccional de servicios con bloqueo optimista (`@Version`) y adaptadores externos hacia Jira Service Management Cloud.
 
-### Entidades Principales y Relaciones:
-1. **`Role`**: Roles del sistema (`ADMINISTRADOR`, `PRODUCCION`, `QA`, `LOGISTICA`, `GERENCIA`).
-2. **`User`**: Cuentas de usuario con contraseñas encriptadas en BCrypt.
-3. **`Product`**: Catálogo de especies procesadas (`POTA_CONGELADA_BLOCK`, `LANGOSTINO_ENTERO`, etc.).
-4. **`Lot`**: Registro del Lote Digital con código auto-incremental (`EXP-2026-001`) y token QR Hash SHA-256.
-5. **`QualityInspection`**: Inspección organoléptica y dictamen de calidad (Relación 1:1 con `Lot`).
-6. **`ColdChainRecord`**: Medición de temperatura frigorífica (°C) (Relación N:1 con `Lot`).
-7. **`Document`**: Archivos del expediente digital (Relación N:1 con `Lot`).
-8. **`SanitaryCertification`**: Trámite de Certificación Sanitaria SANIPES (Relación 1:1 con `Lot`).
-9. **`Dispatch`**: Despacho de exportación, contenedor y precinto de seguridad (Relación 1:1 con `Lot`).
-10. **`LotHistory`**: Registro inmutable de auditoría para trazabilidad ante cada cambio de estado (Relación N:1 con `Lot`).
-11. **`Notification`**: Alertas internas del sistema dirigidas por rol.
+```mermaid
+flowchart LR
+    subgraph ClientLayer["Capa Cliente & Consumidores"]
+        FE["Frontend SPA\n(React 19 + TypeScript + Vite)\nRender Static Site"]
+        QR["Consumidor Público QR\n(/verificar/:token)"]
+        PROM["Prometheus Scraper\n(Bearer MONITORING_TOKEN)"]
+    end
 
----
+    subgraph BackendLayer["ExporTrace Backend (Spring Boot 3.2.5 / Java 21 — Render Web Service)"]
+        SEC["Filtros de Seguridad\nJwtAuthFilter & MonitoringTokenAuthFilter"]
+        CTRL["Controladores REST\n(/api/** & /actuator/**)"]
+        SVC["Capa de Servicios & RBAC\nTransacciones + Auditoría + ITIL SLA"]
+        REPO["Repositorios Spring Data JPA\nHibernate 6.4 (ddl-auto=validate)"]
+    end
 
-## 🔌 4. Catálogo de Endpoints REST API
+    subgraph DataLayer["Capa de Persistencia yAlmacenamiento"]
+        MYSQL[("MySQL 8.0.46 (Principal)\nSmarterASP.NET — InnoDB / utf8mb4\n23 tablas / 237 registros")]
+        PG[("PostgreSQL 16 (Contingencia)\nPerfil: postgresql")]
+        SQLITE[("SQLite 3.45 (Local / Rollback)\nPerfil: sqlite")]
+        FS["Almacenamiento Local de Archivos\n(./data/uploads — SHA-256)"]
+    end
 
-### 4.1 Autenticación, Sesiones y Seguridad
-| Método | Endpoint | Descripción | Autenticación | Rol Autorizado |
-| :--- | :--- | :--- | :--- | :--- |
-| `GET` | `/api/health` | Estado del servidor backend y la BD SQLite. | Pública | Todos |
-| `POST` | `/api/auth/login` | Autenticación de usuario, inicio de sesión y emisión de JWT (15 min) + Refresh Token. | Pública | Todos |
-| `POST` | `/api/auth/refresh` | Renovación de token de acceso JWT validando inactividad y políticas dinámicas. | Pública (con token/cookie) | Todos |
-| `POST` | `/api/auth/keep-alive` | Extensión de actividad para la sesión activa del usuario. | Requiere JWT | Todos |
-| `POST` | `/api/auth/logout` | Cierre de sesión y revocación del refresh token en BD. | Pública / JWT | Todos |
-| `GET` | `/api/superadmin/security/session-policies` | Lista de políticas dinámicas de sesión por rol. | Requiere JWT | `SUPERADMIN` |
-| `PUT` | `/api/superadmin/security/session-policies/{role}` | Actualización dinámica de políticas por rol en tiempo real. | Requiere JWT | `SUPERADMIN` |
-| `GET` | `/api/superadmin/security/sessions` | Monitoreo en tiempo real de sesiones de usuario. | Requiere JWT | `SUPERADMIN` |
-| `POST` | `/api/superadmin/security/sessions/{id}/revoke` | Revocación manual inmediata de una sesión activa. | Requiere JWT | `SUPERADMIN` |
+    subgraph ExternalLayer["Integraciones Externas"]
+        JIRA["Jira Service Management Cloud\nProyecto EXT (REST API v3 / Service Desk)"]
+    end
 
-**Ejemplo Request (`POST /api/auth/login`):**
-```json
-{
-  "email": "admin@exportrace.pe",
-  "password": "Admin123"
-}
-```
-
-**Ejemplo Response (`200 OK`):**
-```json
-{
-  "token": "eyJhbGciOiJIUzI1NiJ9...",
-  "refreshToken": "4a7b8c9d0e1f-82736152",
-  "sessionId": "b3f68a20-8025-4c2f-b441-11883726d11a",
-  "sessionPolicy": {
-    "role": "ADMINISTRADOR",
-    "idleTimeoutMinutes": 20,
-    "absoluteTimeoutMinutes": 240,
-    "warningBeforeMinutes": 2
-  },
-  "user": {
-    "id": 1,
-    "nombre": "Ing. Carlos Mendoza",
-    "email": "admin@exportrace.pe",
-    "area": "Administración & TI",
-    "rol": "ADMINISTRADOR",
-    "estado": "ACTIVO"
-  }
-}
+    FE -->|"HTTPS + JWT Bearer / Refresh Cookie"| SEC
+    QR -->|"GET /api/public/traceability/verify/{token}"| SEC
+    PROM -->|"GET /actuator/prometheus"| SEC
+    SEC --> CTRL --> SVC --> REPO
+    REPO -->|"SPRING_PROFILES_ACTIVE=mysql"| MYSQL
+    REPO -.->|"SPRING_PROFILES_ACTIVE=postgresql"| PG
+    REPO -.->|"SPRING_PROFILES_ACTIVE=sqlite"| SQLITE
+    SVC -->|"Evidencias QA, PDFs y Adjuntos"| FS
+    SVC -->|"Store-and-Forward (Tickets & Adjuntos)"| JIRA
 ```
 
 ---
 
-### 4.2 Lotes y Trazabilidad (`/api/lots`)
-| Método | Endpoint | Descripción | Autenticación | Rol Autorizado |
-| :--- | :--- | :--- | :--- | :--- |
-| `GET` | `/api/lots` | Obtiene el listado completo de lotes. | Requiere JWT | Todos |
-| `GET` | `/api/lots/{id}` | Busca un lote por su ID primario. | Requiere JWT | Todos |
-| `GET` | `/api/lots/code/{code}` | Busca un lote por su código (`EXP-2026-001`). | Requiere JWT | Todos |
-| `GET` | `/api/lots/qr/{token}` | Busca un lote por su Token QR inmutable. | Pública | Todos |
-| `POST` | `/api/lots` | Registra un nuevo lote digital de producción. | Requiere JWT | `PRODUCCION`, `ADMIN` |
-| `PATCH` | `/api/lots/{id}/status` | Actualiza el estado del lote y registra auditoría. | Requiere JWT | `PRODUCCION`, `QA`, `LOGISTICA`, `ADMIN` |
-| `GET` | `/api/lots/{id}/history` | Obtiene el historial inmutable de trazabilidad. | Requiere JWT | Todos |
+## 3. Stack Tecnológico y Versiones Reales Verificadas
 
----
+Todas las versiones han sido verificadas directamente contra [`pom.xml`](./pom.xml) y [`Dockerfile`](./Dockerfile):
 
-### 4.3 Control de Calidad y Cadena de Frío
-| Método | Endpoint | Descripción | Autenticación | Rol Autorizado |
-| :--- | :--- | :--- | :--- | :--- |
-| `GET` | `/api/quality/lot/{lotId}` | Obtiene el reporte de inspección QA del lote. | Requiere JWT | `QA`, `GERENCIA`, `ADMIN` |
-| `POST` | `/api/quality/lot/{lotId}` | Registra/actualiza la inspección organoléptica. | Requiere JWT | `QA`, `ADMIN` |
-| `GET` | `/api/cold-chain/lot/{lotId}`| Obtiene la serie histórica de lecturas de frío. | Requiere JWT | `QA`, `GERENCIA`, `ADMIN` |
-| `POST` | `/api/cold-chain/lot/{lotId}`| Registra una nueva lectura de temperatura. | Requiere JWT | `QA`, `ADMIN` |
-
----
-
-### 4.4 Certificación SANIPES y Logística
-| Método | Endpoint | Descripción | Autenticación | Rol Autorizado |
-| :--- | :--- | :--- | :--- | :--- |
-| `GET` | `/api/certifications` | Lista todos los trámites sanitarios. | Requiere JWT | `LOGISTICA`, `GERENCIA`, `ADMIN` |
-| `POST` | `/api/certifications/lot/{lotId}/request` | Solicita inicio de trámite SANIPES. | Requiere JWT | `LOGISTICA`, `ADMIN` |
-| `POST` | `/api/certifications/lot/{lotId}/approve` | Registra la aprobación del Certificado Sanitario. | Requiere JWT | `LOGISTICA`, `ADMIN` |
-| `GET` | `/api/dispatches/lot/{lotId}` | Obtiene los datos del despacho de exportación. | Requiere JWT | `LOGISTICA`, `GERENCIA`, `ADMIN` |
-| `POST` | `/api/dispatches/lot/{lotId}` | Registra el despacho de contenedor y DUA. | Requiere JWT | `LOGISTICA`, `ADMIN` |
-
----
-
-### 4.5 Usuarios, Roles y Productos
-| Método | Endpoint | Descripción | Autenticación | Rol Autorizado |
-| :--- | :--- | :--- | :--- | :--- |
-| `GET` | `/api/users` | Lista todos los usuarios registrados. | Requiere JWT | `ADMINISTRADOR` |
-| `POST` | `/api/users` | Crea un nuevo usuario con rol asignado. | Requiere JWT | `ADMINISTRADOR` |
-| `GET` | `/api/roles` | Lista los roles del sistema. | Requiere JWT | `ADMINISTRADOR` |
-| `GET` | `/api/products` | Lista el catálogo de especies hidrobiológicas. | Requiere JWT | Todos |
-
----
-
-## 🔐 5. Seguridad y Autenticación
-
-```text
-React Client               JwtAuthFilter             SecurityConfig             Controller
-     │                           │                         │                        │
-     │─── Authorization Bearer ─►│                         │                        │
-     │    <JWT Token>            │─── Valida Firma JWT ───►│                        │
-     │                           │    y extrae el Rol      │─── Verifica Permisos ─►│
-     │                           │                         │    por Rol (RBAC)      │
-```
-
-1. **Hashing Criptográfico**: Las contraseñas se almacenan mediante `BCryptPasswordEncoder`.
-2. **Sin Estado (Stateless)**: La sesión no se guarda en memoria del servidor. Cada petición incluye el token JWT.
-3. **CORS Habilitado**: Configurado explícitamente en `CorsConfig.java` para permitir solicitudes únicamente desde `http://localhost:5173`.
-
----
-
-## 🔑 6. Credenciales de Prueba (Sembradas en DataInitializer)
-
-> [!IMPORTANT]
-> **Aviso de Entorno Académico / Demostración**:  
-> Estas cuentas son exclusivamente para desarrollo, demostración y pruebas académicas. No utilizar estas credenciales en ambientes productivos.
-
-| Rol Empresarial | Correo Electrónico | Contraseña | Área de Acceso |
+| Componente / Dependencia | Artefacto Maven / Imagen | Versión Real | Propósito en ExporTrace |
 | :--- | :--- | :--- | :--- |
-| **Administrador** | `admin@exportrace.pe` | `Admin123` | Administración General & TI |
-| **Producción** | `produccion@exportrace.pe` | `Prod123` | Operaciones / Planta de Procesamiento |
-| **QA / Calidad** | `qa@exportrace.pe` | `QA123` | Control de Calidad & Registro Frigorífico |
-| **Logística & Comex** | `logistica@exportrace.pe` | `Log123` | Tramitación SANIPES & Despachos |
-| **Gerencia** | `gerencia@exportrace.pe` | `Ger123` | Dashboard Ejecutivo & Reportes |
+| **Java JDK / JRE** | `eclipse-temurin:21-jdk-alpine` / `21-jre-alpine` | `21` | Runtime LTS y compilación del backend. |
+| **Spring Boot Parent** | `org.springframework.boot:spring-boot-starter-parent` | `3.2.5` | Gestión de dependencias, autoconfiguración y contenedor web Tomcat embebido. |
+| **Spring Web & Validation** | `spring-boot-starter-web`, `spring-boot-starter-validation` | `3.2.5` | API REST JSON/Multipart, `RestClient` para Jira y validación Jakarta Bean Validation. |
+| **Spring Data JPA / Hibernate** | `spring-boot-starter-data-jpa` (`hibernate-core`) | `3.2.5` (`6.4.4.Final`) | ORM relacional, validación de esquema (`ddl-auto=validate`) y Optimistic Locking (`@Version`). |
+| **Spring Security** | `spring-boot-starter-security` | `3.2.5` | Autenticación JWT stateless, `@PreAuthorize`, RBAC granular y hashing `BCrypt`. |
+| **MySQL Connector/J** | `com.mysql:mysql-connector-j` | `8.3.0` *(managed by Boot 3.2.5)* | Driver JDBC oficial para el motor principal **MySQL 8.0.46** (`com.mysql.cj.jdbc.Driver`). |
+| **PostgreSQL JDBC Driver** | `org.postgresql:postgresql` | `42.7.3` *(managed by Boot 3.2.5)* | Driver JDBC oficial conservado para el perfil de contingencia `postgresql`. |
+| **SQLite JDBC & Dialect** | `org.xerial:sqlite-jdbc` + `hibernate-community-dialects` | `3.45.1.0` / `6.4.4.Final` | Driver para perfil local `sqlite` y herramientas de migración en solo lectura. |
+| **JJWT (JSON Web Token)** | `io.jsonwebtoken:jjwt-api`, `jjwt-impl`, `jjwt-jackson` | `0.11.5` | Emisión, firma HMAC-SHA256 y validación de tokens de acceso JWT. |
+| **Spring Boot Actuator & Micrometer** | `spring-boot-starter-actuator`, `micrometer-registry-prometheus` | `3.2.5` / `1.12.5` | Health check (`/actuator/health`) y exportación de métricas (`/actuator/prometheus`). |
+| **JUnit 5 & Spring Boot Test** | `spring-boot-starter-test` | `3.2.5` | Suite de `177` pruebas automatizadas (unitarias, MockMvc, concurrencia e integración). |
 
 ---
 
-## ⚙️ 7. Variables de Entorno (.env.example)
+## 4. Requisitos de Instalación
 
-Plantilla para la configuración del servidor backend:
+- **Java JDK 21** (Eclipse Temurin 21 recomendado).
+- **Apache Maven 3.9+** (para compilación y ejecución de pruebas).
+- **Motor de Base de Datos**:
+  - **Modo Producción / Pre-producción (`mysql`)**: Acceso a instancia MySQL 8.0+ (`InnoDB`, `utf8mb4_unicode_ci`).
+  - **Modo Contingencia (`postgresql`)**: Instancia PostgreSQL 16+.
+  - **Modo Desarrollo Rápido Local (`sqlite`)**: No requiere servidor externo; utiliza un archivo SQLite local.
+- **Docker** *(opcional)*: Para construcción de imagen multi-etapa o contenedores locales de prueba (`mysql:8.0`, `postgres:16-alpine`).
 
-```properties
-SERVER_PORT=8080
-JWT_SECRET=ExportRaceSuperSecretKey2026WithAtLeast256BitsForSecurityPass
-JWT_EXPIRATION=86400000
-SPRING_DATASOURCE_URL=jdbc:sqlite:exportrace.db
+---
+
+## 5. Estructura de Directorios
+
+```text
+exportrace-ica-backend/
+├── .github/workflows/
+│   └── ci.yml                                      # Pipeline GitHub Actions (Java 21, MySQL 8, PostgreSQL 16, SQLite, 177 tests)
+├── database/
+│   ├── mysql/
+│   │   ├── 01_schema_mysql.sql                     # Esquema canónico MySQL 8 (23 tablas InnoDB utf8mb4)
+│   │   ├── 02_reference_data.sql                   # Datos de referencia idempotentes (módulos, roles, permisos, productos)
+│   │   ├── 03_migrate_sqlite_to_mysql.py           # Generador Python de volcado SQL transaccional
+│   │   ├── 04_validation.sql                       # Script general de validación post-migración MySQL
+│   │   ├── README_MIGRATION_SQLITE_MYSQL.md        # Guía técnica de migración SQLite -> MySQL 8
+│   │   └── smarterasp/
+│   │       ├── 01_schema_smarterasp.sql            # DDL adaptado para hosting compartido SmarterASP.NET
+│   │       ├── 03_validation_smarterasp.sql        # Validación inicial SmarterASP.NET
+│   │       ├── 03_validation_smarterasp_v2.sql     # Validación integral v2 (23 tablas, 237 registros, 0 huérfanos, 0 sesiones activas)
+│   │       ├── 04_backup_mysql_smarterasp.ps1      # Script PowerShell de respaldo lógico MySQL con SHA-256
+│   │       ├── 05_restore_mysql_smarterasp.ps1     # Script PowerShell de restauración controlada MySQL
+│   │       ├── 06_export_and_reconcile_render_free.ps1 # Utilidad de conciliación pre-cutover
+│   │       ├── 07_fix_inc_bug_01_admin_rbac_smarterasp.sql # Script v2 transaccional e idempotente para RBAC de ADMINISTRADOR (16 permisos)
+│   │       └── README_IMPORTACION_SMARTERASP.md    # Guía y acta de resultados reales en SmarterASP.NET (MySQL 8.0.46)
+│   └── postgresql/cpanel/                          # Scripts DDL, validación, permisos y backup/restore del perfil PostgreSQL
+├── docs/                                           # Documentación arquitectónica, RBAC, ITIL/Jira, seguridad y matrices de validación
+├── src/
+│   ├── main/
+│   │   ├── java/com/exportrace/
+│   │   │   ├── config/                             # SecurityConfig, JwtAuthFilter, MonitoringTokenAuthFilter, CorsConfig, DataInitializer
+│   │   │   ├── controller/                         # 18 controladores REST (/api/**)
+│   │   │   ├── dto/                                # DTOs de entrada/salida y contratos de API
+│   │   │   ├── entity/                             # 22 entidades JPA + tabla puente role_permissions (23 tablas relacionales)
+│   │   │   ├── exception/                          # GlobalExceptionHandler y respuestas estandarizadas de error
+│   │   │   ├── migration/                          # SqliteToMysqlMigrationTool, SqliteToPostgresqlMigrationTool, MysqlRemoteConnectionCheck
+│   │   │   ├── repository/                         # 22 repositorios Spring Data JPA
+│   │   │   ├── service/                            # Lógica de negocio, RBAC, sesiones, Jira Store-and-Forward, almacenamiento SHA-256
+│   │   │   └── util/                               # JwtUtil (HMAC-SHA256)
+│   │   └── resources/
+│   │       ├── application.properties              # Configuración base común, CORS, JWT, Jira y Actuator/Prometheus
+│   │       ├── application-mysql.properties        # Perfil MySQL 8 (SmarterASP.NET — motor objetivo principal)
+│   │       ├── application-postgresql.properties   # Perfil PostgreSQL (contingencia)
+│   │       └── application-sqlite.properties       # Perfil SQLite (desarrollo local / rollback)
+│   └── test/
+│       ├── java/com/exportrace/                    # 20 clases de prueba automatizada (177 tests totales)
+│       └── resources/application.properties        # Configuración aislada de pruebas (target/exportrace-test.db)
+├── .env.example                                    # Plantilla de variables de entorno sin secretos
+├── .gitignore                                      # Reglas de exclusión de bases locales, volcados con datos reales y secretos (BR-05)
+├── Dockerfile                                      # Build multi-etapa para despliegue en Render
+└── pom.xml                                         # Descriptor Maven del proyecto
 ```
 
 ---
 
-## 🚀 8. Compilación y Ejecución
+## 6. Instalación y Ejecución Local
+
+### 6.1. Clonar y Configurar Variables Locales
 
 ```bash
-# 1. Navegar al directorio del backend
-cd exportrace-ica-backend
+git clone https://github.com/luissamuelcontreraszaconeta/Integrador_II_Backend.git
+cd Integrador_II_Backend
+cp .env.example .env
+```
 
-# 2. Compilar el proyecto con Maven
+### 6.2. Ejecución Local con Perfil SQLite (Desarrollo Rápido Autónomo)
+
+```bash
+mvn spring-boot:run -Dspring-boot.run.profiles=sqlite
+```
+
+### 6.3. Ejecución Local o Conectada a MySQL 8 (`SPRING_PROFILES_ACTIVE=mysql`)
+
+Definir las variables de entorno `SPRING_PROFILES_ACTIVE=mysql`, `DB_URL`, `DB_USERNAME` y `DB_PASSWORD`, y ejecutar:
+
+```bash
 mvn clean package -DskipTests
-
-# 3. Ejecutar la aplicación Spring Boot (Puerto 8080)
-mvn spring-boot:run
-```
-
-**Ejecución alternativa mediante JAR:**
-```bash
 java -jar target/exportrace-ica-backend-1.0.0.jar
 ```
 
+El servidor quedará disponible en `http://localhost:8080` y el endpoint de verificación `GET http://localhost:8080/api/health` informará el motor activo (`MySQL (8.0.46)`).
+
 ---
 
-## 🐳 9. Contenerización con Docker y Despliegue en Render
+## 7. Perfiles de Base de Datos: MySQL (Motor Objetivo Principal), PostgreSQL y SQLite
 
-El backend incluye un `Dockerfile` multi-etapa optimizado (Maven 3.9 + Temurin 21 -> Temurin 21 JRE Alpine) y soporte para variables de entorno en Render.
+ExporTrace soporta tres perfiles mediante `SPRING_PROFILES_ACTIVE`:
 
-### 9.1 Construcción y Ejecución con Docker Local
+| Perfil Spring | Archivo de Configuración | Rol en la Arquitectura (`v1.0.0-rc.2`) | Driver JDBC y Dialecto Hibernate | `ddl-auto` Predeterminado |
+| :--- | :--- | :--- | :--- | :--- |
+| **`mysql`** | [`application-mysql.properties`](./src/main/resources/application-mysql.properties) | **Motor objetivo del despliegue principal** en Render conectado a **MySQL 8.0.46** en SmarterASP.NET (`db_ad18ce_exportracebd`). | `com.mysql.cj.jdbc.Driver` / `org.hibernate.dialect.MySQLDialect` | `validate` |
+| **`postgresql`** | [`application-postgresql.properties`](./src/main/resources/application-postgresql.properties) | **Plan de contingencia conservado** (compatible con PostgreSQL 16). | `org.postgresql.Driver` / `org.hibernate.dialect.PostgreSQLDialect` | `validate` |
+| **`sqlite`** | [`application-sqlite.properties`](./src/main/resources/application-sqlite.properties) | **Desarrollo local autónomo, pruebas unitarias aisladas y rollback inmediato**. *(Dejará de utilizarse en producción)*. | `org.sqlite.JDBC` / `org.hibernate.community.dialect.SQLiteDialect` | `update` |
 
-```bash
-# 1. Construir la imagen Docker
-docker build -t exportrace-backend .
+### Comportamiento Seguro de `DataInitializer` y `DatabaseMigrationConfig`
+- Cuando `SPRING_PROFILES_ACTIVE=mysql` (o cuando la URL JDBC es `jdbc:mysql:...`), [`DatabaseMigrationConfig.java`](./src/main/java/com/exportrace/config/DatabaseMigrationConfig.java) detecta el motor MySQL y omite cualquier sentencia `PRAGMA` o `ALTER TABLE` propia de SQLite.
+- Con `EXPORTRACE_SEED_DEMO_DATA=false` (valor predeterminado en [`application-mysql.properties`](./src/main/resources/application-mysql.properties)), [`DataInitializer.java`](./src/main/java/com/exportrace/config/DataInitializer.java) verifica que ya existen los `6` roles, `6` usuarios, `23` permisos y `10` módulos migrados, y **no sobrescribe** la matriz RBAC ni inserta registros de demostración.
 
-# 2. Ejecutar el contenedor
-docker run -p 8080:8080 -e PORT=8080 exportrace-backend
+---
+
+## 8. Variables de Entorno Obligatorias y Opcionales
+
+La plantilla completa se encuentra en [`.env.example`](./.env.example). Todas las variables coinciden con [`application.properties`](./src/main/resources/application.properties) y [`application-mysql.properties`](./src/main/resources/application-mysql.properties):
+
+### 8.1. Variables Obligatorias para Despliegue Principal (`mysql`)
+
+| Variable | Ejemplo (Sin Secretos) | Descripción |
+| :--- | :--- | :--- |
+| `SPRING_PROFILES_ACTIVE` | `mysql` | Activa el perfil MySQL 8 como motor principal. |
+| `DB_URL` | `jdbc:mysql://mysql5049.site4now.net:3306/db_ad18ce_exportracebd?sslMode=REQUIRED&enabledTLSProtocols=TLSv1.2,TLSv1.3&serverTimezone=America/Lima&characterEncoding=UTF-8&connectionTimeZone=America/Lima&preserveInstants=true` | URL JDBC hacia MySQL 8.0.46 en SmarterASP.NET (ver Sección 20 sobre `VERIFY_IDENTITY` vs excepción temporal `REQUIRED`). |
+| `DB_USERNAME` | `ad18ce_exportracebd` | Usuario de base de datos MySQL. |
+| `DB_PASSWORD` | `REPLACE_WITH_DB_PASSWORD` | Contraseña de la base de datos (gestionada exclusivamente en variables secretas de entorno). |
+| `JPA_DDL_AUTO` / `DB_DDL_AUTO` | `validate` | Validación estricta del esquema de 23 tablas por Hibernate sin alterar DDL. |
+| `EXPORTRACE_SEED_DEMO_DATA` | `false` | Impide sembrar datos demo sobre la base de datos migrada. |
+| `JWT_SECRET` | `9a4f2c8d7b6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0` | Clave secreta de al menos 256 bits para firma HMAC-SHA256 de tokens JWT. |
+| `CORS_ALLOWED_ORIGINS` | `https://exportrace-frontend.onrender.com,http://localhost:5173` | Lista separada por comas de orígenes Frontend autorizados por CORS. |
+
+### 8.2. Variables de Integración Jira, Monitoreo y Ajuste Operativo (Opcionales / Condicionales)
+
+| Variable | Valor por Defecto | Descripción |
+| :--- | :--- | :--- |
+| `PORT` | `8080` | Puerto HTTP del contenedor Spring Boot. |
+| `JWT_EXPIRATION` | `86400000` | Tiempo de expiración base del JWT en milisegundos. |
+| `DB_POOL_MAX_SIZE` | `5` | Tamaño máximo del pool HikariCP (`ExporTraceMysqlHikariPool`) para hosting compartido. |
+| `DB_POOL_MIN_IDLE` | `1` | Conexiones mínimas inactivas en HikariCP. |
+| `FILE_UPLOAD_DIR` | `data/uploads` | Ruta local para documentos PDF, evidencias fotográficas QA y adjuntos de soporte. |
+| `COLD_CHAIN_MAX_READING_AGE_HOURS` | `12` | Antigüedad máxima permitida (horas) de la última lectura térmica para autorizar despacho. |
+| `JIRA_ENABLED` | `false` | Habilita (`true`) o deshabilita (`false`) la sincronización en vivo con Jira Service Management Cloud. |
+| `JIRA_BASE_URL` | *(vacío)* | URL base de la instancia Atlassian Cloud (ej. `https://utp-team-f25gkbq9.atlassian.net`). |
+| `JIRA_SERVICE_DESK_ID` | *(vacío)* | ID del portal de Jira Service Management (ej. `2`). |
+| `JIRA_REQUEST_TYPE_ID` | *(vacío)* | Request Type ID predeterminado para incidencias en JSM. |
+| `JIRA_ACCOUNT_EMAIL` | *(vacío)* | Correo de la cuenta técnica de integración con Jira Cloud. |
+| `JIRA_API_TOKEN` | *(vacío)* | API Token de Atlassian Cloud (solo en variables de entorno del backend; jamás en frontend ni en Git). |
+| `JIRA_CORRELATION_FIELD_ID` | *(vacío)* | ID del campo personalizado en Jira para el `correlationId` UUID. |
+| `JIRA_SR_INF_01_REQUEST_TYPE_ID` | `10116` | Request Type ID específico para la solicitud `SR-INF-01`. |
+| `MONITORING_TOKEN` | *(vacío)* | Token Bearer independiente requerido exclusivamente por `GET /actuator/prometheus`. |
+
+---
+
+## 9. Arquitectura REST API y Documentación de Endpoints Existentes
+
+El backend expone **18 controladores REST** bajo `/api` más los endpoints de observabilidad bajo `/actuator`:
+
+### 9.1. Salud y Observabilidad (`HealthController` y Actuator)
+
+| Método | Endpoint | Autenticación | Descripción |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/health` | Pública | Retorna `status: "UP"`, nombre del sistema, motor y versión real de BD (`MySQL (8.0.46)`) y timestamp. |
+| `GET` | `/actuator/health` | Pública | Health check estándar de Spring Boot Actuator (`{"status":"UP"}`). |
+| `GET` | `/actuator/prometheus` | `Bearer <MONITORING_TOKEN>` | Métricas Micrometer/Prometheus protegidas por `MonitoringTokenAuthFilter` en tiempo constante. |
+
+### 9.2. Autenticación y Ciclo de Vida de Sesión (`AuthController`)
+
+| Método | Endpoint | Autenticación | Descripción |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/auth/login` | Pública | Autentica credenciales BCrypt, registra sesión en `user_sessions` y emite JWT (con claim `sid`), `refreshToken`, cookie `HttpOnly` y `sessionPolicy` del rol. |
+| `POST` | `/api/auth/refresh` | Refresh Token (Body o Cookie) | Renueva el JWT verificando que la sesión siga `ACTIVE` y dentro de los límites de inactividad/duración. Si fue revocada, devuelve `HTTP 401` con `errorCode: "SESSION_REVOKED"`. |
+| `POST` | `/api/auth/keep-alive` | JWT Bearer | Actualiza `last_activity_at` de la sesión activa del usuario. |
+| `POST` | `/api/auth/logout` | Pública / JWT Bearer | Revoca la sesión en `user_sessions`, limpia la cookie de refresco y registra evento en `audit_logs`. |
+
+### 9.3. Lotes, Productos y Verificación Pública QR (`LotController`, `ProductController`, `PublicTraceabilityController`)
+
+| Método | Endpoint | Autorización | Descripción |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/lots` | `LOTS_VIEW` / `ADMINISTRADOR` / `SUPERADMIN` | Lista todos los lotes registrados con estado e indicadores de trazabilidad. |
+| `GET` | `/api/lots/{id}` | `LOTS_VIEW` / `ADMINISTRADOR` / `SUPERADMIN` | Obtiene el detalle completo de un lote por ID. |
+| `GET` | `/api/lots/code/{code}` | `LOTS_VIEW` / `ADMINISTRADOR` / `SUPERADMIN` | Busca un lote por su código único (ej. `EXP-2026-001`). |
+| `GET` | `/api/lots/qr/{token}` | `LOTS_VIEW` / `ADMINISTRADOR` / `SUPERADMIN` | Consulta interna de lote por `qrToken`. |
+| `POST` | `/api/lots` | `LOTS_CREATE` (`PRODUCCION`, `ADMINISTRADOR`, `SUPERADMIN`) | Registra un nuevo lote, genera su `qrToken` UUID v4 y crea el primer hito en `lot_histories`. |
+| `PUT` | `/api/lots/{id}` | `LOTS_UPDATE` (`PRODUCCION`, `ADMINISTRADOR`, `SUPERADMIN`) | Actualiza datos permitidos del lote según reglas de máquina de estados. |
+| `PATCH` | `/api/lots/{id}/status` | `LOTS_UPDATE` / Roles operativos | Ejecuta transiciones válidas de estado del lote y registra auditoría en `lot_histories`. |
+| `GET` | `/api/lots/{id}/history` | `LOTS_VIEW` / `ADMINISTRADOR` / `SUPERADMIN` | Obtiene la línea de tiempo inmutable (`lot_histories`) del lote. |
+| `GET` | `/api/products` | Autenticado | Lista el catálogo de especies hidrobiológicas y sus umbrales térmicos. |
+| `POST` | `/api/products` | Autenticado | Registra un producto en el catálogo. |
+| `GET` | `/api/public/traceability/verify/{token}` | **Pública** (`permitAll`) | Verificación pública QR sanitizada (`PublicTraceabilityDTO`: especie, planta, fechas, dictamen QA, temperatura, certificado SANIPES y despacho, sin exponer datos internos). |
+| `GET` | `/api/public/traceability/{token}` | **Pública** (`permitAll`) | Alias público de compatibilidad para verificación QR por token. |
+
+### 9.4. Calidad (QA), Evidencias Fotográficas, Cadena de Frío, Documentos, Certificación y Despacho
+
+| Método | Endpoint | Controlador | Descripción |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/quality/lot/{lotId}` | `QualityController` | Obtiene la última inspección organoléptica del lote. |
+| `GET` | `/api/quality/lot/{lotId}/history` *(y `/api/quality/lots/{lotId}/inspections`)* | `QualityController` | Historial 1:N de inspecciones y reinspecciones QA del lote. |
+| `POST` | `/api/quality/lot/{lotId}` | `QualityController` | Registra la inspección inicial organoléptica y parasitológica (`CONFORME`, `OBSERVADO`, `RECHAZADO`). |
+| `POST` | `/api/quality/lot/{lotId}/reinspect` *(y `/api/quality/lots/{lotId}/reinspections`)* | `QualityController` | Registra una reinspección secuencial numerada sobre un lote observado. |
+| `POST` | `/api/quality/inspections/{inspectionId}/evidence` | `QualityController` | Sube evidencia fotográfica (`multipart/form-data`) calculando y almacenando su hash SHA-256. |
+| `GET` | `/api/quality/inspections/{inspectionId}/evidence` | `QualityController` | Lista evidencias activas de una inspección QA. |
+| `GET` | `/api/quality/lots/{lotId}/evidence` | `QualityController` | Lista todas las evidencias fotográficas asociadas a un lote. |
+| `GET` | `/api/quality/evidence/{evidenceId}` | `QualityController` | Transmite el archivo binario de evidencia (con verificación opcional `?verify=true`). |
+| `GET` | `/api/quality/evidence/{evidenceId}/verify` | `QualityController` | Verifica en disco que el archivo físico coincida con el hash SHA-256 registrado en BD (`INTEGRITY_VERIFIED`). |
+| `DELETE` | `/api/quality/inspections/{inspectionId}/evidence/{evidenceId}` | `QualityController` | Desactivación lógica auditada de una evidencia fotográfica. |
+| `GET` | `/api/cold-chain/lot/{lotId}` | `ColdChainController` | Serie histórica de lecturas térmicas del lote (acepta ID numérico o código de lote). |
+| `GET` | `/api/cold-chain/lot/{lotId}/profile` | `ColdChainController` | Perfil térmico consolidado del lote (mínima, máxima, promedio, frescura y alertas). |
+| `GET` | `/api/cold-chain/lot/{lotId}/incidents` | `ColdChainController` | Lista incidentes térmicos generados por excursiones de temperatura. |
+| `POST` | `/api/cold-chain/lot/{lotId}` | `ColdChainController` | Registra nueva medición de temperatura (°C) y dispara incidente automático si excede el umbral del producto. |
+| `POST` | `/api/cold-chain/incidents/{incidentId}/review` | `ColdChainController` | Marca un incidente térmico como `UNDER_REVIEW`. |
+| `POST` | `/api/cold-chain/incidents/{incidentId}/resolve` | `ColdChainController` | Resuelve un incidente térmico con justificación técnica y acciones correctivas. |
+| `POST` | `/api/cold-chain/lot/{lotId}/resolve-alert` | `ColdChainController` | Resuelve la alerta térmica activa más reciente del lote. |
+| `GET` | `/api/documents/lot/{lotId}` | `DocumentController` | Lista todas las versiones de documentos del expediente digital del lote. |
+| `GET` | `/api/documents/lot/{lotId}/active` | `DocumentController` | Lista únicamente la última versión activa por tipo de documento. |
+| `POST` | `/api/documents/lot/{lotId}/upload` | `DocumentController` | Sube un documento PDF real versionado automáticamente (`v1`, `v2`, ...) con hash SHA-256. |
+| `POST` | `/api/documents/lot/{lotId}` | `DocumentController` | Registra metadatos de documento del lote. |
+| `GET` | `/api/documents/download/{fileName:.+}` | `DocumentController` | Descarga un documento PDF verificando su integridad SHA-256. |
+| `GET` | `/api/certifications` | `CertificationController` | Lista todos los expedientes de certificación sanitaria SANIPES. |
+| `GET` | `/api/certifications/lot/{lotId}` | `CertificationController` | Obtiene la certificación sanitaria asociada a un lote. |
+| `POST` | `/api/certifications/lot/{lotId}/request` | `CertificationController` | Inicia el trámite de certificación sanitaria SANIPES validando prerrequisitos QA y cadena de frío. |
+| `POST` | `/api/certifications/lot/{lotId}/approve` | `CertificationController` | Aprueba y emite el Certificado Sanitario Oficial (ej. `CS-2026-094182`). |
+| `POST` | `/api/certifications/lot/{lotId}/enable-dispatch` | `CertificationController` | Habilita el lote certificado al estado `READY_FOR_DISPATCH`. |
+| `GET` | `/api/dispatches/lot/{lotId}` | `DispatchController` | Obtiene los datos de despacho internacional (DUA, contenedor, precinto, puerto destino). |
+| `POST` | `/api/dispatches/lot/{lotId}` | `DispatchController` | Autoriza y registra el despacho de exportación validando frescura térmica (`<= 12h`) y ausencia de alertas abiertas. |
+
+### 9.5. Incidencias, Solicitudes de Servicio y Notificaciones (`IncidentController`, `ServiceRequestController`, `NotificationController`)
+
+| Método | Endpoint | Autorización | Descripción |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/incidents` | Cualquier rol autenticado (`6` roles) | Crea una incidencia manual o contextual (`application/json` o `multipart/form-data` con adjunto), calcula prioridad `P1`–`P4` y sincroniza con Jira Service Management. |
+| `POST` | `/api/incidents/{id}/attachment` | Propietario / Admin / SuperAdmin | Adjunta evidencia a una incidencia existente y la reenvía a Jira. |
+| `GET` | `/api/incidents/{id}/attachment` | Propietario / Admin / SuperAdmin | Descarga el archivo adjunto de una incidencia. |
+| `GET` | `/api/incidents/my` | Cualquier rol autenticado | Lista las incidencias reportadas por el usuario autenticado. |
+| `GET` | `/api/incidents/{id}` | Propietario / Admin / SuperAdmin | Obtiene el detalle de una incidencia (y refresca estado desde Jira cuando está habilitado). |
+| `GET` | `/api/admin/incidents` | `ADMINISTRADOR`, `SUPERADMIN` | Lista consolidada de todas las incidencias del sistema para supervisión administrativa. |
+| `POST` | `/api/admin/incidents/{id}/retry-sync` | `ADMINISTRADOR`, `SUPERADMIN` | Reintenta manualmente la sincronización con Jira de una incidencia en estado `PENDING` o `FAILED`. |
+| `POST` | `/api/service-requests` | Cualquier rol autenticado | Crea una solicitud del catálogo de 6 servicios (`application/json` o `multipart/form-data`) y la sincroniza con Jira. |
+| `POST` | `/api/service-requests/{id}/attachment` | Propietario / Admin / SuperAdmin | Sube archivo adjunto en los servicios que lo admiten (`SR-INF-03`, `SR-INF-04`, `SR-ACC-01`, `SR-ACC-02`). |
+| `GET` | `/api/service-requests/{id}/attachment` | Propietario / Admin / SuperAdmin | Descarga el archivo adjunto de una solicitud de servicio. |
+| `POST` | `/api/service-requests/{id}/refresh-from-jira` | Propietario / Admin / SuperAdmin | Sincroniza bajo demanda estado, resolución, aprobaciones y comentarios públicos desde Jira Cloud. |
+| `GET` | `/api/service-requests/my` | Cualquier rol autenticado | Lista las solicitudes de servicio creadas por el usuario autenticado. |
+| `GET` | `/api/service-requests/{id}` | Propietario / Admin / SuperAdmin | Obtiene el detalle de una solicitud de servicio y sus comentarios públicos sincronizados. |
+| `GET` | `/api/admin/service-requests` | `ADMINISTRADOR`, `SUPERADMIN` | Lista consolidada de todas las solicitudes de servicio para administración. |
+| `POST` | `/api/admin/service-requests/{id}/retry-sync` | `ADMINISTRADOR`, `SUPERADMIN` | Reintenta la sincronización con Jira de una solicitud en estado `PENDING` o `FAILED`. |
+| `GET` | `/api/notifications` | Autenticado | Lista las notificaciones dirigidas al usuario o a su rol. |
+| `GET` | `/api/notifications/unread-count` | Autenticado | Retorna el contador de notificaciones no leídas (`{"unreadCount": N}`). |
+| `PATCH` | `/api/notifications/{id}/read` | Autenticado | Marca una notificación específica como leída. |
+| `PATCH` | `/api/notifications/read-all` | Autenticado | Marca todas las notificaciones del usuario/rol como leídas. |
+
+### 9.6. Administración Empresarial y Consola de SuperAdministración (`AdminController`, `SuperAdminController`, `SuperAdminSecurityController`, `UserController`, `RoleController`)
+
+| Método | Endpoint | Autorización | Descripción |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/admin/dashboard` | `ADMIN_DASHBOARD_VIEW` / `ADMINISTRADOR` | KPIs administrativos, conteo de usuarios activos/inactivos, roles, módulos y eventos recientes de auditoría. |
+| `GET` | `/api/admin/users` *(y `/api/users`)* | `USERS_VIEW` / `ADMINISTRADOR` | Lista usuarios con filtros por búsqueda, rol y estado. |
+| `GET` | `/api/admin/users/{id}` | `USERS_VIEW` / `ADMINISTRADOR` | Obtiene el detalle de un usuario por ID. |
+| `POST` | `/api/admin/users` *(y `/api/users`)* | `USERS_CREATE` / `ADMINISTRADOR` | Crea un usuario validando alcance jerárquico (`ADMINISTRADOR` no puede crear usuarios `SUPERADMIN`). |
+| `PUT` | `/api/admin/users/{id}` | `USERS_UPDATE` / `ADMINISTRADOR` | Actualiza datos y rol de un usuario dentro del alcance permitido. |
+| `PATCH` | `/api/admin/users/{id}/status` | `USERS_DISABLE` / `ADMINISTRADOR` | Activa/desactiva un usuario y revoca inmediatamente sus sesiones activas si es deshabilitado. |
+| `POST` | `/api/admin/users/{id}/reset-password` | `USERS_RESET_PASSWORD` / `ADMINISTRADOR` | Restablece la contraseña de un usuario dentro de su ámbito jerárquico y revoca sus sesiones activas. |
+| `GET` | `/api/admin/users/{id}/history` | `AUDIT_VIEW` / `ADMINISTRADOR` | Historial paginado de auditoría de un usuario específico. |
+| `GET` | `/api/admin/roles` *(y `/api/roles`)* | `ROLES_VIEW` / `ADMINISTRADOR` | Lista los 6 roles y sus permisos asignados. |
+| `GET` | `/api/admin/roles/{id}` | `ROLES_VIEW` / `ADMINISTRADOR` | Obtiene un rol por ID con sus permisos. |
+| `PUT` | `/api/admin/roles/{id}/permissions` | `ROLES_MANAGE` / `ADMINISTRADOR` | Actualiza los permisos de un rol (bloqueando modificaciones a `SUPERADMIN` o escalamiento fuera del propio alcance) y revoca las sesiones de los usuarios afectados. |
+| `PATCH` | `/api/admin/roles/{id}/status` | `ROLES_MANAGE` / `ADMINISTRADOR` | Cambia el estado activo de un rol no privilegiado. |
+| `GET` | `/api/admin/permissions` | `ROLES_VIEW` / `ADMINISTRADOR` | Lista el catálogo oficial de 23 permisos granulares. |
+| `GET` | `/api/admin/modules` | `ADMIN_DASHBOARD_VIEW` / `ADMINISTRADOR` | Lista los 10 módulos funcionales del sistema. |
+| `GET` | `/api/admin/audit` | `AUDIT_VIEW` / `ADMINISTRADOR` | Consulta paginada y filtrable de la bitácora inmutable `audit_logs`. |
+| `GET` | `/api/superadmin/dashboard` | `ROLE_SUPERADMIN` | Dashboard global de gobierno y telemetría de plataforma. |
+| `GET` | `/api/superadmin/security` | `ROLE_SUPERADMIN` | Resumen de seguridad, intentos denegados y estado de sesiones. |
+| `GET/POST/PUT/PATCH` | `/api/superadmin/users/**`, `/api/superadmin/roles/**`, `/api/superadmin/permissions`, `/api/superadmin/modules`, `/api/superadmin/audit` | `ROLE_SUPERADMIN` | Gestión global sin restricción de ámbito jerárquico exclusiva para `SUPERADMIN`. |
+| `GET/PUT` | `/api/superadmin/users/{id}/modules` | `ROLE_SUPERADMIN` | Gestión de excepciones individuales de acceso a módulos (`user_module_access`). |
+| `GET/PUT` | `/api/superadmin/settings` | `ROLE_SUPERADMIN` | Consulta y actualización auditada de parámetros globales de seguridad y retención. |
+| `GET` | `/api/superadmin/security/sessions` | `ROLE_SUPERADMIN` | Monitoreo en tiempo real de todas las sesiones registradas en `user_sessions`. |
+| `POST` | `/api/superadmin/security/sessions/{sessionId}/revoke` | `ROLE_SUPERADMIN` | Revocación manual inmediata de una sesión activa con motivo auditado. |
+| `GET` | `/api/superadmin/security/session-policies` | `ROLE_SUPERADMIN` | Lista las políticas de sesión configuradas para los 6 roles (`session_policies`). |
+| `GET/PUT` | `/api/superadmin/security/session-policies/{role}` | `ROLE_SUPERADMIN` | Consulta o actualiza en caliente los tiempos de inactividad, expiración absoluta y preaviso de un rol. |
+
+---
+
+## 10. Seguridad JWT, RBAC y Protección contra Escalamiento de Privilegios (`BR-01`)
+
+### 10.1. Autenticación JWT Vinculada a Sesión Activa (`sid`)
+1. Al iniciar sesión (`POST /api/auth/login`), el backend valida las credenciales con `BCryptPasswordEncoder`, crea un registro `ACTIVE` en la tabla `user_sessions` y firma un JWT con algoritmo `HMAC-SHA256` que incluye el claim `sid` (`sessionId`) y el rol del usuario.
+2. En cada petición autenticada, [`JwtAuthFilter.java`](./src/main/java/com/exportrace/config/JwtAuthFilter.java):
+   - Verifica la firma y vigencia temporal del JWT. Si el token expiró, responde `HTTP 401` con `errorCode: "JWT_EXPIRED"`.
+   - Consulta en base de datos el estado real del usuario (`activo = true`) y de su sesión (`user_sessions.status`). Si la sesión fue revocada (`status = 'REVOKED'`), responde inmediatamente `HTTP 401` con `errorCode: "SESSION_REVOKED"`, impidiendo cualquier operación incluso si el JWT aún no había alcanzado su fecha de expiración.
+   - Carga dinámicamente desde la base de datos las autoridades reales del rol (`ROLE_<ROL>`), sus permisos efectivos en `role_permissions`, las excepciones individuales `MODULE_<CODIGO>` de `user_module_access` y, exclusivamente para `SUPERADMIN`, la autoridad en tiempo de ejecución `SUPERADMIN_ACCESS`.
+
+### 10.2. Controles Estrictos contra Escalamiento de Privilegios (`BR-01`)
+Implementados en [`RoleService.java`](./src/main/java/com/exportrace/service/RoleService.java), [`UserService.java`](./src/main/java/com/exportrace/service/UserService.java) y [`AdminController.java`](./src/main/java/com/exportrace/controller/AdminController.java):
+- Un usuario con rol `ADMINISTRADOR` **no puede**:
+  - Modificar los permisos ni desactivar el rol `SUPERADMIN`.
+  - Asignar a ningún rol (incluido el suyo) permisos que el propio actor `ADMINISTRADOR` no posea actualmente en su conjunto de autoridades activas.
+  - Asignar la autoridad reservada `SUPERADMIN_ACCESS`.
+  - Crear usuarios con rol `SUPERADMIN`, promover cuentas existentes a `SUPERADMIN`, ni editar, desactivar o restablecer contraseñas de usuarios `SUPERADMIN` (ni de otros pares `ADMINISTRADOR` fuera de su alcance).
+- Todo intento de violación (incluso invocando directamente la API REST sin pasar por el frontend) es bloqueado con **`HTTP 403 Forbidden`** y código estructurado **`errorCode: "PRIVILEGE_ESCALATION_BLOCKED"`**, dejando rastro en `audit_logs`.
+
+---
+
+## 11. Matriz Real de los 6 Roles y 23 Permisos del Catálogo (`65` Asignaciones Iniciales)
+
+El catálogo oficial en la tabla `permissions` contiene exactamente **23 permisos granulares** distribuidos en los **10 módulos** del sistema. Tras la aplicación del script correctivo [`07_fix_inc_bug_01_admin_rbac_smarterasp.sql`](./database/mysql/smarterasp/07_fix_inc_bug_01_admin_rbac_smarterasp.sql) (`INC-BUG-01`), la tabla `role_permissions` registra exactamente **65 asignaciones** (`23 + 16 + 4 + 6 + 8 + 8 = 65`):
+
+> **Nota sobre `SUPERADMIN_ACCESS`**: `SUPERADMIN_ACCESS` no es una fila de la tabla `permissions` (el catálogo en BD tiene 23 permisos); es una autoridad especial de runtime inyectada por `JwtAuthFilter` exclusivamente cuando el usuario autenticado posee el rol `SUPERADMIN`.
+
+| # | Código de Permiso (`permissions.codigo`) | Módulo Asociado | `SUPERADMIN` | `ADMINISTRADOR` | `PRODUCCION` | `QA` | `LOGISTICA` | `GERENCIA` |
+| :-: | :--- | :--- | :-: | :-: | :-: | :-: | :-: | :-: |
+| 1 | `USERS_VIEW` | `ADMINISTRACION` | ✅ | ✅ | — | — | — | — |
+| 2 | `USERS_CREATE` | `ADMINISTRACION` | ✅ | ✅ | — | — | — | — |
+| 3 | `USERS_UPDATE` | `ADMINISTRACION` | ✅ | ✅ | — | — | — | — |
+| 4 | `USERS_DISABLE` | `ADMINISTRACION` | ✅ | ✅ | — | — | — | — |
+| 5 | `USERS_RESET_PASSWORD` | `ADMINISTRACION` | ✅ | ✅ *(Script 07)* | — | — | — | — |
+| 6 | `ROLES_VIEW` | `ADMINISTRACION` | ✅ | ✅ | — | — | — | — |
+| 7 | `ROLES_MANAGE` | `ADMINISTRACION` | ✅ | ✅ *(Script 07)* | — | — | — | — |
+| 8 | `ADMIN_DASHBOARD_VIEW` | `ADMINISTRACION` | ✅ | ✅ | — | — | — | — |
+| 9 | `LOTS_VIEW` | `LOTES` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 10 | `LOTS_CREATE` | `LOTES` | ✅ | — | ✅ | — | — | — |
+| 11 | `LOTS_UPDATE` | `LOTES` | ✅ | — | ✅ | — | — | — |
+| 12 | `QUALITY_VIEW` | `CALIDAD` | ✅ | ✅ | ✅ | ✅ | — | ✅ |
+| 13 | `QUALITY_MANAGE` | `CALIDAD` | ✅ | — | — | ✅ | — | — |
+| 14 | `COLD_CHAIN_VIEW` | `FRIO` | ✅ | ✅ | — | ✅ | ✅ | ✅ |
+| 15 | `COLD_CHAIN_MANAGE` | `FRIO` | ✅ | — | — | ✅ | — | — |
+| 16 | `LOGISTICS_VIEW` | `LOGISTICA` | ✅ | ✅ | — | — | ✅ | ✅ |
+| 17 | `LOGISTICS_MANAGE` | `LOGISTICA` | ✅ | — | — | — | ✅ | — |
+| 18 | `CERTIFICATION_VIEW` | `CERTIFICACION` | ✅ | ✅ | — | ✅ | ✅ | ✅ |
+| 19 | `CERTIFICATION_MANAGE` | `CERTIFICACION` | ✅ | — | — | — | ✅ | — |
+| 20 | `DISPATCH_VIEW` | `DESPACHO` | ✅ | ✅ | — | — | ✅ | ✅ |
+| 21 | `DISPATCH_MANAGE` | `DESPACHO` | ✅ | — | — | — | ✅ | — |
+| 22 | `EXECUTIVE_DASHBOARD_VIEW` | `GERENCIA` | ✅ | ✅ | — | — | — | ✅ |
+| 23 | `AUDIT_VIEW` | `AUDITORIA` | ✅ | ✅ | — | — | — | ✅ |
+| **Total** | **23 permisos en catálogo** | **10 módulos** | **23** | **16** | **4** | **6** | **8** | **8** |
+
+---
+
+## 12. Gestión de Sesiones, Revocación e Inactividad
+
+Las políticas de sesión se almacenan por rol en la tabla `session_policies` y pueden ajustarse en tiempo real desde la consola de `SUPERADMIN`:
+
+| Rol | Inactividad Máxima (`idle_timeout_minutes`) | Duración Absoluta (`absolute_timeout_minutes`) | Preaviso de Expiración (`warning_before_minutes`) |
+| :--- | :-: | :-: | :-: |
+| **`SUPERADMIN`** | `15 min` | `120 min` (2 h) | `2 min` |
+| **`ADMINISTRADOR`** | `20 min` | `240 min` (4 h) | `2 min` |
+| **`QA`** | `30 min` | `360 min` (6 h) | `2 min` |
+| **`PRODUCCION`** | `60 min` | `480 min` (8 h) | `5 min` |
+| **`LOGISTICA`** | `45 min` | `480 min` (8 h) | `5 min` |
+| **`GERENCIA`** | `30 min` | `240 min` (4 h) | `2 min` |
+
+### Causales de Revocación Automática e Inmediata (`status = 'REVOKED'`)
+1. **Modificación de permisos de un rol (`PUT /api/admin/roles/{id}/permissions`)**: Revoca automáticamente todas las sesiones activas de los usuarios que pertenecen a dicho rol para obligar a que obtengan un nuevo contexto de seguridad.
+2. **Cambio de rol, desactivación de usuario o restablecimiento de contraseña**: Revoca de inmediato todas las sesiones activas del usuario afectado.
+3. **Revocación manual por `SUPERADMIN` (`POST /api/superadmin/security/sessions/{id}/revoke`)**.
+4. **Política de seguridad de cutover (`08_reconcile_render_post_ext11_smarterasp.sql`)**: Las `6` sesiones históricas migradas quedaron en estado `REVOKED` (`0` sesiones activas heredadas).
+5. **Prohibición de reactivación vía Refresh Token**: Una sesión en estado `REVOKED` jamás puede reactivarse mediante `POST /api/auth/refresh`; el endpoint devuelve `HTTP 401` con `errorCode: "SESSION_REVOKED"`.
+
+---
+
+## 13. Módulos Funcionales y Trazabilidad de Lotes
+
+El flujo operativo de trazabilidad de un lote (`Lot`) sigue una máquina de estados controlada y auditada en `lot_histories`:
+
+```mermaid
+stateDiagram-v2
+    [*] --> REGISTERED: Registro en planta (PRODUCCION)
+    REGISTERED --> UNDER_QA_INSPECTION: Envío a evaluación QA
+    UNDER_QA_INSPECTION --> READY_FOR_CERTIFICATION: Inspección QA CONFORME + Evidencia SHA-256
+    UNDER_QA_INSPECTION --> QA_OBSERVED: Inspección QA OBSERVADO
+    UNDER_QA_INSPECTION --> QA_REJECTED: Inspección QA RECHAZADO (Bloqueo final)
+    QA_OBSERVED --> READY_FOR_CERTIFICATION: Reinspección QA CONFORME
+    QA_OBSERVED --> QA_REJECTED: Reinspección QA RECHAZADO
+    READY_FOR_CERTIFICATION --> CERTIFICATION_IN_PROGRESS: Solicitud SANIPES (LOGISTICA)
+    CERTIFICATION_IN_PROGRESS --> CERTIFIED: Emisión Certificado Sanitario SANIPES
+    CERTIFIED --> READY_FOR_DISPATCH: Habilitación de embarque
+    READY_FOR_DISPATCH --> DISPATCHED: Despacho autorizado (Frío <= 12h y 0 alertas abiertas)
 ```
 
-### 9.2 Variables de Entorno en Render
-
-Configurar en el panel de **Environment Variables** de Render:
-
-| Variable | Valor de Ejemplo | Propósito |
-| :--- | :--- | :--- |
-| `PORT` | `8080` (Asignado dinámicamente) | Puerto donde escucha el servidor Spring Boot |
-| `CORS_ALLOWED_ORIGINS` | `https://tu-frontend.onrender.com,http://localhost:5173` | Orígenes web autorizados para invocar la API |
-| `SPRING_DATASOURCE_URL` | `jdbc:sqlite:exportrace.db` | Ruta a la base de datos SQLite |
-| `JWT_SECRET` | `TuClaveSecretaDe256Bits` | Secreto para firma criptográfica HMAC-SHA256 |
-| `JWT_EXPIRATION` | `86400000` | Tiempo de vida del token (24 horas en ms) |
+- **Evidencias Fotográficas QA (`qa_evidences`) y Documentos (`documents`)**: Cada archivo subido se valida por tipo MIME y firma mágica, se almacena con nombre UUID y se registra su hash criptográfico **SHA-256** para verificación posterior de no alteración.
+- **Control de Cadena de Frío (`cold_chain_records` y `cold_chain_incidents`)**: Evalúa automáticamente cada lectura contra los umbrales térmicos de la especie (`temp_optima_min`, `temp_optima_max`, `temp_critica_max`). Si existe una excursión térmica no resuelta o la última lectura supera las `12` horas (`COLD_CHAIN_MAX_READING_AGE_HOURS`), el backend bloquea la autorización de despacho.
 
 ---
 
-## 📱 10. Endpoint Público de Trazabilidad para QR
+## 14. Gestión de Incidencias y Solicitudes de Servicio mediante Jira Service Management
 
-- **Endpoint**: `GET /api/public/traceability/{token}`
-- **Seguridad**: Configurado como público (`permitAll()`) en `SecurityConfig.java`.
-- **DTO de Respuesta**: `PublicTraceabilityDTO` (expone exclusivamente datos sanitarios, de especie, lote y validación, omitiendo contraseñas, correos y auditorías internas).
+### 14.1. Arquitectura *Store-and-Forward* y Permisos Transversales (`INC-BUG-01`)
+- **Permiso transversal de reporte**: Cualquier usuario autenticado de los **6 roles** (`SUPERADMIN`, `ADMINISTRADOR`, `QA`, `PRODUCCION`, `LOGISTICA`, `GERENCIA`) puede registrar incidencias (`POST /api/incidents`) y solicitudes de servicio (`POST /api/service-requests`). El backend toma la identidad (`reporterUserId`, `reporterUsername`, `reporterEmail`, `reporterRole`) directamente del usuario autenticado en sesión JWT.
+- **Persistencia local primero (*Store-and-Forward*)**: El ticket se guarda primero en una transacción corta en MySQL con un `correlation_id` UUID v4 único y estado de sincronización `PENDING`. Inmediatamente después, fuera de la transacción de base de datos, `JiraIncidentService` sincroniza el ticket (y su archivo adjunto si existe) hacia Jira Service Management Cloud (`proyecto EXT`), actualizando `jira_issue_key` (ej. `EXT-14`), `jira_request_id` y `sync_status = 'SYNCED'`. Si Jira no está disponible o está deshabilitado (`JIRA_ENABLED=false`), el registro local se conserva íntegro para reintento posterior (`retry-sync`).
 
+### 14.2. Catálogo de 6 Solicitudes de Servicio (`ServiceRequestService`)
 
+| Código | Título del Servicio | Categoría | SLA Objetivo | Requiere Aprobación | Admite Adjunto |
+| :--- | :--- | :--- | :--- | :-: | :-: |
+| **`SR-INF-01`** | Consultar el seguimiento completo de un lote | Solicitudes de información | `4 horas hábiles` | No | No |
+| **`SR-INF-02`** | Consultar los documentos y el expediente de un lote | Solicitudes de información | `4 horas hábiles` | No | No |
+| **`SR-INF-03`** | Reportar problema en la información de un lote | Solicitudes de información | `4 horas hábiles para resultado inicial` | No | Sí |
+| **`SR-INF-04`** | Solicitar corrección de información de un lote | Solicitudes de información | `1 día hábil desde aprobación` | **Sí** (`PENDING_APPROVAL`) | Sí |
+| **`SR-ACC-01`** | Solicitar la creación o activación de una cuenta | Solicitudes de acceso | `1 día hábil desde aprobación` | **Sí** (`PENDING_APPROVAL`) | Sí |
+| **`SR-ACC-02`** | Solicitar cambio o retiro de permisos de acceso | Solicitudes de acceso | `1 día hábil desde aprobación` | **Sí** (`PENDING_APPROVAL`) | Sí |
+
+---
+
+## 15. Matriz ITIL de Impacto, Urgencia, Prioridades P1–P4 y Objetivos SLA
+
+En [`IncidentPriorityService.java`](./src/main/java/com/exportrace/service/IncidentPriorityService.java) e [`IncidentPriority.java`](./src/main/java/com/exportrace/entity/enums/IncidentPriority.java), el usuario selecciona el **Impacto** (`HIGH`, `MEDIUM`, `LOW`) y responde la pregunta guiada de **Continuidad del Trabajo** (`WorkContinuity`), que se traduce determinísticamente en **Urgencia**:
+- `NO_PUEDE_CONTINUAR` → Urgencia **`HIGH`**
+- `CONTINUA_PARCIALMENTE` → Urgencia **`MEDIUM`**
+- `PUEDE_CONTINUAR` → Urgencia **`LOW`**
+
+### 15.1. Matriz de Prioridad (`Impacto × Urgencia`)
+
+| Impacto \ Urgencia (Continuidad) | `HIGH` (`NO_PUEDE_CONTINUAR`) | `MEDIUM` (`CONTINUA_PARCIALMENTE`) | `LOW` (`PUEDE_CONTINUAR`) |
+| :--- | :-: | :-: | :-: |
+| **`HIGH` (Alto)** | **`P1_CRITICAL`** (`Highest`) | **`P2_HIGH`** (`High`) | **`P3_MEDIUM`** (`Medium`) |
+| **`MEDIUM` (Medio)** | **`P2_HIGH`** (`High`) | **`P3_MEDIUM`** (`Medium`) | **`P4_LOW`** (`Low`) |
+| **`LOW` (Bajo)** | **`P3_MEDIUM`** (`Medium`) | **`P4_LOW`** (`Low`) | **`P4_LOW`** (`Low`) |
+
+### 15.2. Objetivos SLA y Correspondencia con Jira Service Management (Calendario `ExporTrace 8x5 - Lima`)
+
+| Prioridad ExporTrace | Etiqueta | Prioridad en Jira Cloud | Cola en Jira Service Management | SLA Primera Respuesta | SLA Resolución |
+| :--- | :--- | :--- | :--- | :-: | :-: |
+| **`P1_CRITICAL`** | `P1 - Crítica` | `Highest` | Cola `P1` | **15 minutos** | **2 horas** (`120 min`) |
+| **`P2_HIGH`** | `P2 - Alta` | `High` | Cola `P2` | **30 minutos** | **4 horas** (`240 min`) |
+| **`P3_MEDIUM`** | `P3 - Media` | `Medium` | Cola `P3` | **2 horas** (`120 min`) | **8 horas** (`480 min`) |
+| **`P4_LOW`** | `P4 - Baja` | `Low` | Cola `P4` | **4 horas** (`240 min`) | **24 horas** (`1440 min`) |
+
+*(Las incidencias sin información suficiente en Jira reciben la etiqueta `requiere-triaje` y se ubican en la quinta cola de pendientes de clasificación).*
+
+---
+
+## 16. Monitoreo mediante Prometheus, Grafana y Alertmanager
+
+- **Exposición Mínima y Segura de Actuator**: En [`application.properties`](./src/main/resources/application.properties), únicamente se exponen `/actuator/health` y `/actuator/prometheus`. Todos los demás endpoints internos (`env`, `beans`, `configprops`, `heapdump`, `threaddump`, `mappings`, `loggers`, `shutdown`) están explícitamente excluidos.
+- **Protección con Token Independiente (`MonitoringTokenAuthFilter`)**:
+  - `GET /actuator/health` es público (`show-details=never`) para el health check de Render.
+  - `GET /actuator/prometheus` exige la cabecera `Authorization: Bearer <MONITORING_TOKEN>`, validada mediante comparación en tiempo constante (`MessageDigest.isEqual`) y otorgando exclusivamente la autoridad `SCOPE_PROMETHEUS_READ` (un JWT de usuario normal no puede leer `/actuator/prometheus`, y `MONITORING_TOKEN` no permite acceder a `/api/**`).
+- **Etiqueta de Aplicación**: Todas las métricas Micrometer incluyen `application="exportrace-backend"` para su recolección por **Prometheus**, visualización en tableros de **Grafana** y evaluación de reglas de alerta en **Alertmanager**.
+
+---
+
+## 17. Migración MySQL 8.0.46, Procedimientos de Respaldo y Restauración
+
+### 17.1. Estado Confirmado de la Base de Datos Remota en SmarterASP.NET (`v1.0.0-rc.2`)
+La migración remota sobre `db_ad18ce_exportracebd` (`mysql5049.site4now.net:3306`, motor **MySQL 8.0.46**) fue ejecutada y validada con éxito:
+- **Conexión y Cifrado**: `TLSv1.3` (`TLS_AES_256_GCM_SHA384`).
+- **Scripts Aplicados**:
+  - [`01_schema_smarterasp.sql`](./database/mysql/smarterasp/01_schema_smarterasp.sql) + importación base (`225` registros).
+  - [`07_fix_inc_bug_01_admin_rbac_smarterasp.sql`](./database/mysql/smarterasp/07_fix_inc_bug_01_admin_rbac_smarterasp.sql) (v2): precondiciones `PASS`, postcondiciones `PASS_READY_TO_COMMIT`, código de salida `0` (`ADMINISTRADOR` actualizado a `16` permisos; `65` asignaciones RBAC totales).
+  - `08_reconcile_render_post_ext11_smarterasp.sql` (v2, excluido de Git por `BR-05`): precondiciones `PASS`, `0` conflictos, postcondiciones `PASS_READY_TO_COMMIT`, código de salida `0`.
+  - [`03_validation_smarterasp_v2.sql`](./database/mysql/smarterasp/03_validation_smarterasp_v2.sql): **`PASS`** en todos los bloques (`23` tablas `InnoDB` `utf8mb4_unicode_ci`, `23` PK, `23` FK con `0` huérfanos, `18` UNIQUE con `0` duplicados, **`237` registros totales**, `3` incidencias `EXT-1=IN_PROGRESS`, `EXT-14=RESOLVED`, `EXT-19=REPORTED`, `13` solicitudes de servicio, `2` comentarios públicos `10000` y `10001`, `66` registros de auditoría intactos y `6` sesiones `REVOKED` / `0` activas).
+
+### 17.2. Scripts de Respaldo y Restauración y Documentación Técnica Enlazada
+- **Guía de Importación y Acta SmarterASP.NET**: [`database/mysql/smarterasp/README_IMPORTACION_SMARTERASP.md`](./database/mysql/smarterasp/README_IMPORTACION_SMARTERASP.md)
+- **Guía General de Migración SQLite → MySQL 8**: [`database/mysql/README_MIGRATION_SQLITE_MYSQL.md`](./database/mysql/README_MIGRATION_SQLITE_MYSQL.md)
+- **Guía de Contingencia PostgreSQL**: [`database/postgresql/cpanel/README_MIGRATION_CPANEL.md`](./database/postgresql/cpanel/README_MIGRATION_CPANEL.md)
+- **Script de Respaldo MySQL**: [`database/mysql/smarterasp/04_backup_mysql_smarterasp.ps1`](./database/mysql/smarterasp/04_backup_mysql_smarterasp.ps1) (genera volcado `.sql` transaccional `--single-transaction` y manifiesto SHA-256).
+- **Script de Restauración MySQL**: [`database/mysql/smarterasp/05_restore_mysql_smarterasp.ps1`](./database/mysql/smarterasp/05_restore_mysql_smarterasp.ps1) (verifica integridad SHA-256 antes de restaurar).
+- **Verificador Java de Conexión y TLS Remoto**: [`MysqlRemoteConnectionCheck.java`](./src/main/java/com/exportrace/migration/MysqlRemoteConnectionCheck.java) (`VERIFY_IDENTITY` por defecto).
+
+---
+
+## 18. Pruebas Automatizadas y Comandos para Ejecutarlas
+
+El proyecto cuenta con **177 pruebas automatizadas** distribuidas en **20 suites de prueba** bajo `src/test/java/com/exportrace/`:
+
+```bash
+# Ejecutar toda la suite de 177 pruebas automatizadas
+mvn -B clean test
+
+# Ejecutar una suite específica (ej. regresión RBAC, incidencias y scripts SQL v2)
+mvn -B test -Dtest=IncidentRbacRegressionIntegrationTest
+
+# Ejecutar pruebas y empaquetar el JAR ejecutable
+mvn -B clean test package
+```
+
+### Cobertura de las Suites Principales
+- `IncidentRbacRegressionIntegrationTest`: 18 escenarios `INC-RBAC-01` a `INC-RBAC-18` (creación de incidencias por los 6 roles), prevención de escalamiento de privilegios `BR-01` (`PRIVILEGE_ESCALATION_BLOCKED`), diferenciación `SESSION_REVOKED` vs `JWT_EXPIRED` y pruebas transaccionales `v2` de los scripts `07`, `08` y `03` (idempotencia, rollback ante conflicto y validación de 237 registros).
+- `MysqlMigrationAndConcurrencyIntegrationTest`: Migración SQLite → MySQL 8.0, validación de esquema con `ddl-auto=validate`, 12 hilos de escritura concurrente en InnoDB sin bloqueos y Optimistic Locking (`@Version`).
+- `PostgresqlMigrationAndConcurrencyIntegrationTest`: Validación integral del perfil de contingencia PostgreSQL 16 (`PG-01` a `PG-25`).
+- `SecurityRbacIntegrationTest`, `UserDeactivationSecurityTest`, `PrometheusMonitoringSecurityIntegrationTest`, `ServiceRequestCatalogAndSyncIntegrationTest`, `JiraIncidentSyncTest`, `LotStateMachineServiceTest`, `ColdChainServiceTest`, `ColdChainFreshnessTest`, `QualityReinspectionServiceTest`, `QaEvidenceServiceTest`, `DocumentVersioningServiceTest`.
+
+---
+
+## 19. GitHub Actions CI y Procedimiento de Despliegue en Render
+
+### 19.1. Integración Continua en GitHub Actions ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml))
+El workflow **ExporTrace CI** se ejecuta automáticamente en cada `push` y `pull_request` hacia `main`:
+1. Levanta contenedores de servicio reales **`mysql:8.0`** (puerto `3307`, base `exportrace_db`) y **`postgres:16-alpine`** (puerto `5433`, base `ecorescateprueba_exportrace_pg`) con health checks activos.
+2. Configura **Java 21 (Eclipse Temurin)** con caché de dependencias Maven.
+3. Ejecuta `mvn -B clean test` (validando la suite de pruebas contra MySQL 8, PostgreSQL 16 y SQLite).
+4. Empaqueta el artefacto `target/exportrace-ica-backend-1.0.0.jar` (`mvn -B package -DskipTests`) y lo publica como artefacto del workflow.
+
+### 19.2. Procedimiento Controlado de Despliegue en Render (`exportrace-backend`)
+El servicio en Render utiliza el [`Dockerfile`](./Dockerfile) multi-etapa de la raíz del repositorio y despliega desde la rama `main`:
+1. Verificar que las variables de entorno en Render estén guardadas (*Save only*): `SPRING_PROFILES_ACTIVE=mysql`, `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JPA_DDL_AUTO=validate`, `EXPORTRACE_SEED_DEMO_DATA=false`, `JWT_SECRET`, `CORS_ALLOWED_ORIGINS`, `JIRA_*` y `MONITORING_TOKEN`.
+2. Fusionar el Pull Request **#7** (`release/v1.0.0-rc.2` → `main`) en `Integrador_II_Backend`.
+3. Verificar en los logs de despliegue de Render la inicialización de `ExporTraceMysqlHikariPool` y la validación exitosa de las 23 tablas por Hibernate.
+4. Confirmar `GET https://exportrace-backend.onrender.com/api/health` → `{"status":"UP","database":"MySQL (8.0.46)",...}`.
+
+---
+
+## 20. Limitaciones Conocidas, Riesgos Pendientes y Estado Real de la Versión `v1.0.0-rc.2`
+
+### 20.1. Tabla de Estado Real Diferenciado por Actividad (`v1.0.0-rc.2`)
+
+| Actividad / Componente | Estado Real Actual | Detalle y Evidencia |
+| :--- | :--- | :--- |
+| **Desarrollo y pruebas locales (Backend + Frontend)** | **COMPLETADO (`PASS`)** | `177/177` pruebas automatizadas aprobadas en Maven (`0` fallos) y compilación `tsc -b && vite build` exitosa. |
+| **Migración remota MySQL 8.0.46 (SmarterASP.NET)** | **COMPLETADA Y VALIDADA (`PASS`)** | `23` tablas `InnoDB` (`utf8mb4_unicode_ci`) y **`237` registros** validados en `db_ad18ce_exportracebd` (`mysql5049.site4now.net:3306`) mediante scripts `07 v2`, `08 v2` y `03 v2` sobre `TLSv1.3`. |
+| **Publicación de ramas `release/v1.0.0-rc.2` y PRs** | **COMPLETADA** | Ramas `release/v1.0.0-rc.2` publicadas sin secretos ni volcados sensibles (`BR-05`). PR **#7** (Backend) y PR **#8** (Frontend) abiertos hacia `main`. |
+| **GitHub Actions CI en PR #7 y PR #8** | **APROBADO (`SUCCESS`)** | Workflows `ExporTrace CI` verificados en verde antes y después de la actualización documental. |
+| **Merge de PR #7 y PR #8 a `main` y creación de tag `v1.0.0-rc.2`** | **PENDIENTE** | Detenido intencionalmente hasta la aprobación final del responsable del proyecto. |
+| **Despliegue de `v1.0.0-rc.2` en Render** | **PENDIENTE** | El servicio actualmente desplegado en Render aún ejecuta el release anterior (`v1.0.0-rc.1` con SQLite) hasta que se realice el merge a `main`. |
+| **Validación funcional en la nube (Render + SmarterASP.NET + Jira)** | **PENDIENTE** | Se ejecutará inmediatamente después del despliegue de `v1.0.0-rc.2` en Render. |
+| **Certificado TLS X.509 con SAN para `sslMode=VERIFY_IDENTITY`** | **PENDIENTE DEL PROVEEDOR** | `mysql5049.site4now.net:3306` presenta actualmente un certificado autogenerado por MySQL (`CN=MySQL_Server_8.0.21_Auto_Generated_Server_Certificate`) sin extensión SAN. El código mantiene `VERIFY_IDENTITY` como valor seguro por defecto, mientras el ticket con soporte de SmarterASP.NET sigue pendiente. |
+| **Uso de `sslMode=REQUIRED` en conexión remota a SmarterASP.NET** | **EXCEPCIÓN TEMPORAL ACADÉMICA** | Cifra el canal JDBC con `TLSv1.3` (`TLS_AES_256_GCM_SHA384`) según la plantilla oficial del proveedor, pero no valida la identidad X.509 del hostname hasta que el proveedor instale el certificado con SAN. |
+| **Persistencia de archivos adjuntos locales en Render Free** | **LIMITACIÓN PENDIENTE** | `PersistentFileStorageService` guarda archivos en `./data/uploads` dentro del contenedor. En el plan gratuito de Render (sin Persistent Disk ni S3), el sistema de archivos local del contenedor es efímero ante redespliegues, aunque los adjuntos de incidencias y solicitudes de servicio sí quedan respaldados en Jira Service Management Cloud. |
+| **Automatización programada de respaldos, simulacro de restauración y estrategia 3-2-1** | **PENDIENTE DE EVIDENCIA EN PRODUCCIÓN** | Los scripts [`04_backup_mysql_smarterasp.ps1`](./database/mysql/smarterasp/04_backup_mysql_smarterasp.ps1) y [`05_restore_mysql_smarterasp.ps1`](./database/mysql/smarterasp/05_restore_mysql_smarterasp.ps1) están implementados y se generó el respaldo manual pre-migración (`ExporTrace_MySQL_Pre_RC2_2026-11-30.sql`), pero la programación automática periódica y la distribución multirregión 3-2-1 no se declaran completadas sin evidencia operativa en nube. |

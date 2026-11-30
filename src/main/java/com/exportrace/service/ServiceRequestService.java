@@ -179,8 +179,22 @@ public class ServiceRequestService {
         }
 
         final FileStorageService.StoredFile finalStoredAttachment = storedAttachment;
-        LocalCreationContext localContext = transactionTemplate.execute(status ->
-                saveLocalServiceRequestInTransaction(req, finalStoredAttachment, userEmail, httpRequest));
+        LocalCreationContext localContext = null;
+        int maxRetries = 5;
+        for (int attempt = 1; attempt <= maxRetries; attempt++) {
+            try {
+                localContext = transactionTemplate.execute(status ->
+                        saveLocalServiceRequestInTransaction(req, finalStoredAttachment, userEmail, httpRequest));
+                break;
+            } catch (DataIntegrityViolationException dive) {
+                log.warn("[ServiceRequestService] Collision detected on service request code generation (attempt {}/{}). Retrying in fresh transaction...",
+                        attempt, maxRetries);
+                if (attempt == maxRetries) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT,
+                            "Conflicto de concurrencia al generar el código único de solicitud. Por favor intente nuevamente.");
+                }
+            }
+        }
 
         if (localContext == null || localContext.dto == null) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
@@ -255,79 +269,65 @@ public class ServiceRequestService {
         LocalDateTime now = LocalDateTime.now();
         String requestTypeId = jiraServiceRequestService.resolveRequestTypeId(serviceCode);
 
-        ServiceRequest saved = null;
-        int maxRetries = 5;
-        for (int attempt = 1; attempt <= maxRetries; attempt++) {
-            String correlationId = generateUniqueCorrelationId();
-            String code = generateUniqueServiceRequestCode();
+        String correlationId = generateUniqueCorrelationId();
+        String code = generateUniqueServiceRequestCode();
 
-            ServiceRequest sr = new ServiceRequest();
-            sr.setCode(code);
-            sr.setServiceCode(serviceCode);
-            sr.setServiceTitle(metadata.title());
-            sr.setCategoryKey(metadata.categoryKey());
-            sr.setCategoryLabel(metadata.categoryLabel());
-            sr.setCorrelationId(correlationId);
-            sr.setRequester(requester);
-            sr.setRequesterUsername(fullName);
-            sr.setRequesterEmail(requester.getEmail());
-            sr.setRequesterRole(roleName);
-            sr.setSummary(req.getSummary().trim());
+        ServiceRequest sr = new ServiceRequest();
+        sr.setCode(code);
+        sr.setServiceCode(serviceCode);
+        sr.setServiceTitle(metadata.title());
+        sr.setCategoryKey(metadata.categoryKey());
+        sr.setCategoryLabel(metadata.categoryLabel());
+        sr.setCorrelationId(correlationId);
+        sr.setRequester(requester);
+        sr.setRequesterUsername(fullName);
+        sr.setRequesterEmail(requester.getEmail());
+        sr.setRequesterRole(roleName);
+        sr.setSummary(req.getSummary().trim());
 
-            sr.setLotCode(trimOrDefault(req.getLotCode(), ""));
-            sr.setRequestedInformation(trimOrDefault(req.getRequestedInformation(), ""));
-            sr.setAdditionalDetail(trimOrNull(req.getAdditionalDetail()));
+        sr.setLotCode(trimOrDefault(req.getLotCode(), ""));
+        sr.setRequestedInformation(trimOrDefault(req.getRequestedInformation(), ""));
+        sr.setAdditionalDetail(trimOrNull(req.getAdditionalDetail()));
 
-            sr.setDocumentQueryType(trimOrNull(req.getDocumentQueryType()));
-            sr.setObservedField(trimOrNull(req.getObservedField()));
-            sr.setProblemDescription(trimOrNull(req.getProblemDescription()));
-            sr.setFieldToCorrect(trimOrNull(req.getFieldToCorrect()));
-            sr.setCurrentValue(trimOrNull(req.getCurrentValue()));
-            sr.setProposedValue(trimOrNull(req.getProposedValue()));
-            sr.setJustification(trimOrNull(req.getJustification()));
-            sr.setWorkerName(trimOrNull(req.getWorkerName()));
-            sr.setAffectedUser(trimOrNull(req.getAffectedUser()));
-            sr.setInstitutionalEmail(trimOrNull(req.getInstitutionalEmail()));
-            sr.setArea(trimOrNull(req.getArea()));
-            sr.setRequiredRole(trimOrNull(req.getRequiredRole()));
-            sr.setAccessRequestType(trimOrNull(req.getAccessRequestType()));
-            sr.setCurrentRoleField(trimOrNull(req.getCurrentRoleField()));
-            sr.setRequiredPermissions(trimOrNull(req.getRequiredPermissions()));
-            sr.setReason(trimOrNull(req.getReason()));
+        sr.setDocumentQueryType(trimOrNull(req.getDocumentQueryType()));
+        sr.setObservedField(trimOrNull(req.getObservedField()));
+        sr.setProblemDescription(trimOrNull(req.getProblemDescription()));
+        sr.setFieldToCorrect(trimOrNull(req.getFieldToCorrect()));
+        sr.setCurrentValue(trimOrNull(req.getCurrentValue()));
+        sr.setProposedValue(trimOrNull(req.getProposedValue()));
+        sr.setJustification(trimOrNull(req.getJustification()));
+        sr.setWorkerName(trimOrNull(req.getWorkerName()));
+        sr.setAffectedUser(trimOrNull(req.getAffectedUser()));
+        sr.setInstitutionalEmail(trimOrNull(req.getInstitutionalEmail()));
+        sr.setArea(trimOrNull(req.getArea()));
+        sr.setRequiredRole(trimOrNull(req.getRequiredRole()));
+        sr.setAccessRequestType(trimOrNull(req.getAccessRequestType()));
+        sr.setCurrentRoleField(trimOrNull(req.getCurrentRoleField()));
+        sr.setRequiredPermissions(trimOrNull(req.getRequiredPermissions()));
+        sr.setReason(trimOrNull(req.getReason()));
 
-            sr.setRequiresApproval(metadata.requiresApproval());
-            sr.setApprovalStatus(metadata.requiresApproval() ? "PENDING_APPROVAL" : "NOT_REQUIRED");
+        sr.setRequiresApproval(metadata.requiresApproval());
+        sr.setApprovalStatus(metadata.requiresApproval() ? "PENDING_APPROVAL" : "NOT_REQUIRED");
 
-            if (storedAttachment != null) {
-                sr.setAttachmentOriginalName(storedAttachment.originalFileName());
-                sr.setAttachmentStoredPath(storedAttachment.relativeStoragePath());
-                sr.setAttachmentMimeType(storedAttachment.mimeType());
-                sr.setAttachmentSize(storedAttachment.fileSize());
-                sr.setAttachmentSha256(storedAttachment.sha256());
-                sr.setJiraAttachmentSynced(false);
-            }
-
-            sr.setStatus(ServiceRequestStatus.REGISTERED);
-            sr.setCreatedAt(now);
-            sr.setUpdatedAt(now);
-            sr.setSlaTarget(metadata.slaTarget());
-            sr.setSlaAuthority("LOCAL_ESTIMATE");
-            sr.setJiraRequestTypeId(requestTypeId);
-            sr.setSyncStatus(JiraSyncStatus.PENDING);
-            sr.setSyncAttempts(0);
-
-            try {
-                saved = serviceRequestRepository.saveAndFlush(sr);
-                break;
-            } catch (DataIntegrityViolationException dive) {
-                log.warn("[ServiceRequestService] Collision detected on service request code '{}' (attempt {}/{}). Retrying...",
-                        code, attempt, maxRetries);
-                if (attempt == maxRetries) {
-                    throw new ResponseStatusException(HttpStatus.CONFLICT,
-                            "Conflicto de concurrencia al generar el código único de solicitud. Por favor intente nuevamente.");
-                }
-            }
+        if (storedAttachment != null) {
+            sr.setAttachmentOriginalName(storedAttachment.originalFileName());
+            sr.setAttachmentStoredPath(storedAttachment.relativeStoragePath());
+            sr.setAttachmentMimeType(storedAttachment.mimeType());
+            sr.setAttachmentSize(storedAttachment.fileSize());
+            sr.setAttachmentSha256(storedAttachment.sha256());
+            sr.setJiraAttachmentSynced(false);
         }
+
+        sr.setStatus(ServiceRequestStatus.REGISTERED);
+        sr.setCreatedAt(now);
+        sr.setUpdatedAt(now);
+        sr.setSlaTarget(metadata.slaTarget());
+        sr.setSlaAuthority("LOCAL_ESTIMATE");
+        sr.setJiraRequestTypeId(requestTypeId);
+        sr.setSyncStatus(JiraSyncStatus.PENDING);
+        sr.setSyncAttempts(0);
+
+        ServiceRequest saved = serviceRequestRepository.saveAndFlush(sr);
 
         String auditMetadata = String.format(
                 "code=%s, serviceCode=%s, lotCode=%s, status=%s, syncStatus=%s, slaTarget=%s, requiresApproval=%s",

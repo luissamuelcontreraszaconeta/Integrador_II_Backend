@@ -4,6 +4,7 @@ import com.exportrace.entity.*;
 import com.exportrace.entity.Module;
 import com.exportrace.repository.*;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
@@ -67,9 +68,30 @@ public class DataInitializer implements CommandLineRunner {
     @Autowired
     private PasswordEncoder passwordEncoder;
 
+    @Value("${exportrace.seed.demo-data:true}")
+    private boolean seedDemoData;
+
     @Override
     @Transactional
     public void run(String... args) throws Exception {
+        // Si la base de datos ya contiene datos migrados (p. ej. MySQL en SmarterASP.NET o PostgreSQL
+        // con los 10 módulos, 6 roles, 23 permisos, 6 usuarios y 6 políticas de sesión existentes),
+        // no sobrescribir asignaciones RBAC, usuarios, lotes ni insertar escrituras automáticas.
+        if (roleRepository.count() >= 6
+                && userRepository.count() >= 6
+                && permissionRepository.count() >= 23
+                && moduleRepository.count() >= 10) {
+            if (sessionPolicyRepository.count() < 6) {
+                seedInitialSessionPolicies();
+            }
+            return;
+        }
+        if (!seedDemoData && roleRepository.count() >= 6 && userRepository.count() >= 6) {
+            if (sessionPolicyRepository.count() < 6) {
+                seedInitialSessionPolicies();
+            }
+            return;
+        }
         // 1. Seed Modules
         Module modDashboard = getOrCreateModule("DASHBOARD", "Panel Principal", "Dashboards y visualizaciones generales", "/dashboard", "LayoutDashboard", 1);
         Module modLots = getOrCreateModule("LOTES", "Gestión de Lotes", "Registro y consulta de lotes de producción", "/lots", "PackageCheck", 2);
@@ -129,7 +151,7 @@ public class DataInitializer implements CommandLineRunner {
 
         // Set default permissions per role
         setRolePermissions(superAdminRole, allPerms); // SuperAdmin gets everything
-        setRolePermissions(adminRole, findPermissions(allPerms, "USERS_VIEW", "USERS_CREATE", "USERS_UPDATE", "USERS_DISABLE", "ROLES_VIEW", "LOTS_VIEW", "QUALITY_VIEW", "COLD_CHAIN_VIEW", "LOGISTICS_VIEW", "CERTIFICATION_VIEW", "DISPATCH_VIEW", "EXECUTIVE_DASHBOARD_VIEW", "ADMIN_DASHBOARD_VIEW", "AUDIT_VIEW"));
+        setRolePermissions(adminRole, findPermissions(allPerms, "USERS_VIEW", "USERS_CREATE", "USERS_UPDATE", "USERS_DISABLE", "USERS_RESET_PASSWORD", "ROLES_VIEW", "ROLES_MANAGE", "LOTS_VIEW", "QUALITY_VIEW", "COLD_CHAIN_VIEW", "LOGISTICS_VIEW", "CERTIFICATION_VIEW", "DISPATCH_VIEW", "EXECUTIVE_DASHBOARD_VIEW", "ADMIN_DASHBOARD_VIEW", "AUDIT_VIEW"));
         setRolePermissions(prodRole, findPermissions(allPerms, "LOTS_VIEW", "LOTS_CREATE", "LOTS_UPDATE", "QUALITY_VIEW"));
         setRolePermissions(qaRole, findPermissions(allPerms, "LOTS_VIEW", "QUALITY_VIEW", "QUALITY_MANAGE", "COLD_CHAIN_VIEW", "COLD_CHAIN_MANAGE", "CERTIFICATION_VIEW"));
         setRolePermissions(logRole, findPermissions(allPerms, "LOTS_VIEW", "COLD_CHAIN_VIEW", "LOGISTICS_VIEW", "LOGISTICS_MANAGE", "CERTIFICATION_VIEW", "CERTIFICATION_MANAGE", "DISPATCH_VIEW", "DISPATCH_MANAGE"));
@@ -281,8 +303,10 @@ public class DataInitializer implements CommandLineRunner {
     }
 
     private void setRolePermissions(Role role, List<Permission> perms) {
-        role.setPermissions(new HashSet<>(perms));
-        roleRepository.save(role);
+        if (role.getPermissions() == null || role.getPermissions().isEmpty()) {
+            role.setPermissions(new HashSet<>(perms));
+            roleRepository.save(role);
+        }
     }
 
     private List<Permission> findPermissions(List<Permission> all, String... codes) {

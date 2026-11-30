@@ -90,8 +90,10 @@ public class JwtUtil {
         try {
             Date expirationDate = getClaims(token).getExpiration();
             return expirationDate.before(new Date());
-        } catch (Exception e) {
+        } catch (io.jsonwebtoken.ExpiredJwtException e) {
             return true;
+        } catch (Exception e) {
+            return false;
         }
     }
 

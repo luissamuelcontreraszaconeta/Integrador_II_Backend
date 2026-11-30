@@ -149,7 +149,7 @@ public class ServiceRequest {
     private Boolean jiraAttachmentSynced = Boolean.FALSE;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 30)
+    @Column(name = "status", nullable = false, length = 30, columnDefinition = "VARCHAR(30)")
     private ServiceRequestStatus status = ServiceRequestStatus.REGISTERED;
 
     @Column(name = "created_at", nullable = false)
@@ -177,7 +177,7 @@ public class ServiceRequest {
     private LocalDateTime jiraLastSyncAt;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "sync_status", nullable = false, length = 30)
+    @Column(name = "sync_status", nullable = false, length = 30, columnDefinition = "VARCHAR(30)")
     private JiraSyncStatus syncStatus = JiraSyncStatus.PENDING;
 
     @Column(name = "sync_attempts", nullable = false)

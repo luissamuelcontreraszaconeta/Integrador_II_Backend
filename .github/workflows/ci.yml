@@ -13,11 +13,43 @@ permissions:
 
 jobs:
   backend:
-    name: Backend CI (Java 21 & Maven)
+    name: Backend CI (Java 21, Maven, MySQL 8 & PostgreSQL 16)
     runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_DATABASE: exportrace_db
+          MYSQL_ROOT_PASSWORD: exportrace_root_2026
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -uroot -pexportrace_root_2026"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: ecorescateprueba_exportrace_pg
+          POSTGRES_USER: ecorescateprueba_exportrace_pg
+          POSTGRES_PASSWORD: exportrace_pg_pass_2026
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       JIRA_ENABLED: "false"
       SPRING_DATASOURCE_URL: jdbc:sqlite:target/exportrace-ci-test.db
+      TEST_MYSQL_URL: jdbc:mysql://localhost:3307/exportrace_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=America/Lima&characterEncoding=UTF-8
+      TEST_MYSQL_USER: root
+      TEST_MYSQL_PASS: exportrace_root_2026
+      PG_TEST_JDBC_URL: jdbc:postgresql://localhost:5433/ecorescateprueba_exportrace_pg?currentSchema=public
+      PG_TEST_USERNAME: ecorescateprueba_exportrace_pg
+      PG_TEST_PASSWORD: exportrace_pg_pass_2026
 
     steps:
       - name: Checkout repository
@@ -31,7 +63,7 @@ jobs:
           cache: maven
           cache-dependency-path: pom.xml
 
-      - name: Execute Backend Test Suite (118 tests)
+      - name: Execute Backend Test Suite (177 Tests - MySQL 8, PostgreSQL 16 & SQLite)
         run: mvn -B clean test
 
       - name: Package Backend Spring Boot JAR
