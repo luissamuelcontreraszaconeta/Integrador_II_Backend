@@ -326,7 +326,7 @@ public class LotService {
 
         Lot saved;
         try {
-            saved = lotRepository.save(lot);
+            saved = lotRepository.saveAndFlush(lot);
         } catch (org.springframework.orm.ObjectOptimisticLockingFailureException oolfe) {
             auditService.logAction(
                     null,
@@ -395,6 +395,10 @@ public class LotService {
         if (currentStatus == LotStatus.CANCELLED) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "El lote " + lot.getCodigo() + " ya se encuentra ANULADO.");
+        }
+        if (currentStatus == LotStatus.REJECTED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "BLOQUEO P0: No se puede anular el lote " + lot.getCodigo() + " porque se encuentra RECHAZADO (estado terminal definitivo).");
         }
         if (currentStatus == LotStatus.IN_CERTIFICATION
                 || currentStatus == LotStatus.CERTIFIED

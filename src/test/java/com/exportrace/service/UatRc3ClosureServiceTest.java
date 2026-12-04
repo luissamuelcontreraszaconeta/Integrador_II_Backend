@@ -69,6 +69,7 @@ class UatRc3ClosureServiceTest {
         uniqueSuffix = UUID.randomUUID().toString().substring(0, 8).toUpperCase();
         ensureUser("prod_uat@exportrace.pe", "PRODUCCION");
         ensureUser("admin_uat@exportrace.pe", "ADMINISTRADOR");
+        ensureUser("superadmin_uat@exportrace.pe", "SUPERADMIN");
         ensureUser("qa_uat@exportrace.pe", "QA");
     }
 
@@ -367,5 +368,94 @@ class UatRc3ClosureServiceTest {
                 incidentReportRepository.deleteById(createdId);
             }
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // RC.3 Cierre 1: Precisión decimal de pesos (28.5 TN, 28.125 TN, enteros, kg/TN)
+    // -------------------------------------------------------------------------
+    @Test
+    void testRc3Closure1_WeightPrecisionRoundTrip_TnDecimalsIntegerAndKg() {
+        CreateLotRequest createDto = buildSampleCreateRequest("EXP-UAT-WGT-" + uniqueSuffix);
+        createDto.setCantidadEmpaques(29); // even if integer count is rounded, canonical pesoNetoKg rules for TN
+        createDto.setTipoEmpaque("TN");
+        createDto.setPesoNetoKg(28500.0);
+
+        LotDTO created = lotService.createLot(createDto, "prod_uat@exportrace.pe");
+        Long lotId = Long.valueOf(created.getId());
+        assertNotNull(created.getProduction());
+        assertEquals(28.5, created.getProduction().getQuantity(), 1e-6, "28500 kg debe mostrarse como 28.5 TN y no 29 TN");
+        assertEquals(28500.0, created.getProduction().getNetWeightKg(), 1e-6);
+        assertEquals("TN", created.getProduction().getUnit());
+
+        // Editar a 28.125 TN (28125 kg)
+        UpdateLotRequest updateDecimals = new UpdateLotRequest();
+        updateDecimals.setVersion(created.getVersion());
+        updateDecimals.setCantidadEmpaques(28);
+        updateDecimals.setTipoEmpaque("TN");
+        updateDecimals.setPesoNetoKg(28125.0);
+        LotDTO afterDecimalEdit = lotService.updateLot(lotId, updateDecimals, "prod_uat@exportrace.pe");
+        assertEquals(28.125, afterDecimalEdit.getProduction().getQuantity(), 1e-6, "28125 kg debe mostrarse como 28.125 TN");
+        assertEquals(28125.0, afterDecimalEdit.getProduction().getNetWeightKg(), 1e-6);
+
+        // Editar a valor entero exacto 25 TN (25000 kg)
+        UpdateLotRequest updateInt = new UpdateLotRequest();
+        updateInt.setVersion(afterDecimalEdit.getVersion());
+        updateInt.setCantidadEmpaques(25);
+        updateInt.setTipoEmpaque("TN");
+        updateInt.setPesoNetoKg(25000.0);
+        LotDTO afterIntEdit = lotService.updateLot(lotId, updateInt, "prod_uat@exportrace.pe");
+        assertEquals(25.0, afterIntEdit.getProduction().getQuantity(), 1e-6, "25000 kg debe mostrarse como 25.0 TN");
+        assertEquals(25000.0, afterIntEdit.getProduction().getNetWeightKg(), 1e-6);
+
+        // Editar a unidad KG con decimales (500.25 KG)
+        UpdateLotRequest updateKg = new UpdateLotRequest();
+        updateKg.setVersion(afterIntEdit.getVersion());
+        updateKg.setCantidadEmpaques(500);
+        updateKg.setTipoEmpaque("KG");
+        updateKg.setPesoNetoKg(500.25);
+        LotDTO afterKgEdit = lotService.updateLot(lotId, updateKg, "prod_uat@exportrace.pe");
+        assertEquals(500.25, afterKgEdit.getProduction().getQuantity(), 1e-6, "500.25 KG debe conservar precisión");
+        assertEquals(500.25, afterKgEdit.getProduction().getNetWeightKg(), 1e-6);
+
+        // Consultar nuevamente desde detalle para verificar ida/vuelta sin pérdida
+        LotDTO reloaded = lotService.getLotById(lotId);
+        assertEquals(500.25, reloaded.getProduction().getQuantity(), 1e-6);
+        assertEquals(500.25, reloaded.getProduction().getNetWeightKg(), 1e-6);
+    }
+
+    // -------------------------------------------------------------------------
+    // RC.3 Cierre 2: Bloqueo de transición REJECTED -> CANCELLED para todos los roles
+    // -------------------------------------------------------------------------
+    @Test
+    void testRc3Closure2_RejectedToCancelled_BlockedForAllRolesIncludingAdminAndSuperAdmin() {
+        LotDTO created = lotService.createLot(
+                buildSampleCreateRequest("EXP-UAT-REJ-" + uniqueSuffix),
+                "prod_uat@exportrace.pe"
+        );
+        Long lotId = Long.valueOf(created.getId());
+        Lot entity = lotRepository.findById(lotId).orElseThrow();
+        entity.setEstado(LotStatus.REJECTED.name());
+        lotRepository.saveAndFlush(entity);
+
+        CancelLotRequest cancelReq = new CancelLotRequest(
+                "Intento de anular lote ya rechazado definitivamente por QA",
+                null
+        );
+
+        for (String actor : new String[]{
+                "prod_uat@exportrace.pe",
+                "admin_uat@exportrace.pe",
+                "superadmin_uat@exportrace.pe"
+        }) {
+            ResponseStatusException ex = assertThrows(ResponseStatusException.class,
+                    () -> lotService.cancelLot(lotId, cancelReq, actor),
+                    "Debe bloquear REJECTED -> CANCELLED para " + actor);
+            assertEquals(HttpStatus.CONFLICT, ex.getStatusCode(),
+                    "REJECTED -> CANCELLED debe retornar 409 CONFLICT para " + actor);
+        }
+
+        // Confirmar que el estado persistido permanece REJECTED
+        Lot unchanged = lotRepository.findById(lotId).orElseThrow();
+        assertEquals(LotStatus.REJECTED.name(), unchanged.getEstado());
     }
 }

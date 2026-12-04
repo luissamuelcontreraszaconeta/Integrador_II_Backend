@@ -62,9 +62,9 @@ public class LotStateMachineService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "BLOQUEO P0: El lote " + lot.getCodigo() + " se encuentra ANULADO y no admite transiciones.");
         }
-        if (currentStatus == LotStatus.REJECTED && targetStatus != LotStatus.CANCELLED) {
+        if (currentStatus == LotStatus.REJECTED) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "BLOQUEO P0: El lote " + lot.getCodigo() + " fue RECHAZADO por no conformidad técnica.");
+                    "BLOQUEO P0: El lote " + lot.getCodigo() + " fue RECHAZADO por no conformidad técnica definitiva y no admite transiciones ni anulación.");
         }
 
         switch (targetStatus) {
@@ -290,6 +290,10 @@ public class LotStateMachineService {
         if (current == LotStatus.CANCELLED) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "El lote " + lot.getCodigo() + " ya se encuentra ANULADO.");
+        }
+        if (current == LotStatus.REJECTED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "BLOQUEO P0: No se puede anular el lote " + lot.getCodigo() + " porque fue RECHAZADO por no conformidad técnica definitiva.");
         }
         if (current == LotStatus.DISPATCHED
                 || current == LotStatus.READY_FOR_DISPATCH
