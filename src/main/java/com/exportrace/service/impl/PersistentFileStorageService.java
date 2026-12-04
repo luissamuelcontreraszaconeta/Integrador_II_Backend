@@ -4,6 +4,7 @@ import com.exportrace.service.FileStorageService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.UrlResource;
 import org.springframework.stereotype.Service;
@@ -21,6 +22,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.*;
 
 @Service
+@ConditionalOnProperty(name = "storage.provider", havingValue = "local", matchIfMissing = true)
 public class PersistentFileStorageService implements FileStorageService {
 
     private static final Logger log = LoggerFactory.getLogger(PersistentFileStorageService.class);

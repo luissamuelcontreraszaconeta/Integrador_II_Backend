@@ -92,6 +92,8 @@ public class DocumentService {
         doc.setFechaSubida(LocalDateTime.now());
 
         Document savedDoc = documentRepository.save(doc);
+        savedDoc.setUrl("/api/documents/" + savedDoc.getId() + "/download");
+        savedDoc = documentRepository.save(savedDoc);
 
         // 4. Auditoría forense inmutable
         String auditAction = nextVersion > 1 ? "DOCUMENT_VERSION_CREATED" : "DOCUMENT_UPLOADED";
@@ -159,8 +161,32 @@ public class DocumentService {
         return new LotDocumentDTO(savedDoc);
     }
 
+    public record DocumentDownload(Document document, Resource resource) {}
+
+    public DocumentDownload downloadDocumentById(Long documentId) {
+        Document doc = getDocumentById(documentId);
+        if (doc.getFilePath() == null || doc.getFilePath().trim().isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,
+                    "El documento '" + doc.getNombre() + "' no tiene un archivo físico disponible para descarga.");
+        }
+        Resource resource = fileStorageService.loadFileAsResource(doc.getFilePath());
+        return new DocumentDownload(doc, resource);
+    }
+
     public Resource downloadDocumentFile(String storedFileName) {
-        return fileStorageService.loadFileAsResource(storedFileName, "documents");
+        if (storedFileName == null || storedFileName.trim().isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Nombre de archivo no especificado.");
+        }
+        String cleanName = storedFileName.trim();
+        if (cleanName.contains("..") || cleanName.contains("/") || cleanName.contains("\\")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Nombre de archivo inválido (ruta no permitida).");
+        }
+        Document byUrl = documentRepository.findFirstByUrlEndingWithOrderByFechaSubidaDesc("/" + cleanName)
+                .orElse(null);
+        if (byUrl != null && byUrl.getFilePath() != null && !byUrl.getFilePath().trim().isEmpty()) {
+            return fileStorageService.loadFileAsResource(byUrl.getFilePath());
+        }
+        return fileStorageService.loadFileAsResource(cleanName, "documents");
     }
 
     private void validateLotStateForDocumentUpload(Lot lot) {
