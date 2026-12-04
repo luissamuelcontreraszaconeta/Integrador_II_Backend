@@ -11,7 +11,8 @@
 Además del núcleo de trazabilidad, el backend incorpora:
 - **Gobierno de Seguridad RBAC y Sesiones**: Autenticación JWT con sesiones auditadas en base de datos, control granular de 6 roles y 23 permisos (`65` asignaciones iniciales), políticas dinámicas de inactividad/duración por rol, revocación inmediata de sesiones ante cambios de privilegios y prevención estricta contra escalamiento de privilegios (`PRIVILEGE_ESCALATION_BLOCKED`).
 - **Mesa de Ayuda ITIL v4 e Integración con Jira Service Management Cloud**: Gestión de incidencias manuales y contextuales (con cálculo determinístico de prioridad `P1`–`P4` y objetivos SLA) y catálogo de 6 solicitudes de servicio (`SR-INF-01` a `SR-INF-04`, `SR-ACC-01`, `SR-ACC-02`) con arquitectura resiliente *Store-and-Forward* y sincronización bidireccional con Jira Service Management.
-- **Persistencia Relacional Multi-Perfil (`mysql`, `postgresql`, `sqlite`)**: Con **MySQL 8.0.46 (SmarterASP.NET)** como motor objetivo del despliegue principal para el Release Candidate `v1.0.0-rc.2`, conservando los perfiles de contingencia **PostgreSQL** y desarrollo local/rollback **SQLite**.
+- **Persistencia Relacional Multi-Perfil (`mysql`, `postgresql`, `sqlite`) y Almacenamiento Persistente S3/R2**: Con **MySQL 8.0.46 (SmarterASP.NET)** como motor objetivo del despliegue principal (`v1.0.0-rc.3`), adaptador de almacenamiento binario dual (`local` para desarrollo/pruebas y `s3` compatible con **Cloudflare R2** para persistencia real en Render), conservando los perfiles de contingencia **PostgreSQL** y desarrollo local/rollback **SQLite**.
+- **Cierre UAT `v1.0.0-rc.3` (`BR-UAT-01` a `BR-UAT-07`)**: Eliminación de temperaturas y documentos sintéticos al registrar lotes, edición controlada con bloqueo optimista (`@Version`) y precisión decimal en pesos (`kg`/`TN`), anulación lógica auditada (`POST /api/lots/{id}/cancel`, con bloqueo estricto de `REJECTED -> CANCELLED` para todos los roles), descarga binaria segura de PDFs (`GET /api/documents/{id}/download`), saneamiento de respuestas `500`/`503` con `correlationId` e idempotencia concurrente de incidencias (`X-Idempotency-Key`).
 
 ---
 
@@ -34,11 +35,12 @@ flowchart LR
         REPO["Repositorios Spring Data JPA\nHibernate 6.4 (ddl-auto=validate)"]
     end
 
-    subgraph DataLayer["Capa de Persistencia yAlmacenamiento"]
-        MYSQL[("MySQL 8.0.46 (Principal)\nSmarterASP.NET — InnoDB / utf8mb4\n23 tablas / 237 registros")]
+    subgraph DataLayer["Capa de Persistencia y Almacenamiento"]
+        MYSQL[("MySQL 8.0.46 (Principal)\nSmarterASP.NET — InnoDB / utf8mb4\n23 tablas / respaldos 3-2-1")]
         PG[("PostgreSQL 16 (Contingencia)\nPerfil: postgresql")]
         SQLITE[("SQLite 3.45 (Local / Rollback)\nPerfil: sqlite")]
-        FS["Almacenamiento Local de Archivos\n(./data/uploads — SHA-256)"]
+        R2[("Cloudflare R2 / S3\nSTORAGE_PROVIDER=s3\nPDFs, Evidencias QA, Adjuntos")]
+        FS["Almacenamiento Local\nSTORAGE_PROVIDER=local\n(./data/uploads — SHA-256)"]
     end
 
     subgraph ExternalLayer["Integraciones Externas"]
@@ -52,7 +54,8 @@ flowchart LR
     REPO -->|"SPRING_PROFILES_ACTIVE=mysql"| MYSQL
     REPO -.->|"SPRING_PROFILES_ACTIVE=postgresql"| PG
     REPO -.->|"SPRING_PROFILES_ACTIVE=sqlite"| SQLITE
-    SVC -->|"Evidencias QA, PDFs y Adjuntos"| FS
+    SVC -->|"STORAGE_PROVIDER=s3 (Producción)"| R2
+    SVC -.->|"STORAGE_PROVIDER=local (Dev/Test)"| FS
     SVC -->|"Store-and-Forward (Tickets & Adjuntos)"| JIRA
 ```
 
@@ -73,8 +76,9 @@ Todas las versiones han sido verificadas directamente contra [`pom.xml`](./pom.x
 | **PostgreSQL JDBC Driver** | `org.postgresql:postgresql` | `42.7.3` *(managed by Boot 3.2.5)* | Driver JDBC oficial conservado para el perfil de contingencia `postgresql`. |
 | **SQLite JDBC & Dialect** | `org.xerial:sqlite-jdbc` + `hibernate-community-dialects` | `3.45.1.0` / `6.4.4.Final` | Driver para perfil local `sqlite` y herramientas de migración en solo lectura. |
 | **JJWT (JSON Web Token)** | `io.jsonwebtoken:jjwt-api`, `jjwt-impl`, `jjwt-jackson` | `0.11.5` | Emisión, firma HMAC-SHA256 y validación de tokens de acceso JWT. |
+| **AWS SDK v2 S3 (Cloudflare R2)** | `software.amazon.awssdk:s3` | `2.25.60` | Adaptador `S3CompatibleObjectStorageService` para almacenamiento persistente en Cloudflare R2 / S3 (`STORAGE_PROVIDER=s3`). |
 | **Spring Boot Actuator & Micrometer** | `spring-boot-starter-actuator`, `micrometer-registry-prometheus` | `3.2.5` / `1.12.5` | Health check (`/actuator/health`) y exportación de métricas (`/actuator/prometheus`). |
-| **JUnit 5 & Spring Boot Test** | `spring-boot-starter-test` | `3.2.5` | Suite de `177` pruebas automatizadas (unitarias, MockMvc, concurrencia e integración). |
+| **JUnit 5 & Spring Boot Test** | `spring-boot-starter-test` | `3.2.5` | Suite de `192` pruebas automatizadas (unitarias, MockMvc, concurrencia, S3/R2, cierre UAT RC.3 e integración). |
 
 ---
 
@@ -212,7 +216,15 @@ La plantilla completa se encuentra en [`.env.example`](./.env.example). Todas la
 | `JWT_EXPIRATION` | `86400000` | Tiempo de expiración base del JWT en milisegundos. |
 | `DB_POOL_MAX_SIZE` | `5` | Tamaño máximo del pool HikariCP (`ExporTraceMysqlHikariPool`) para hosting compartido. |
 | `DB_POOL_MIN_IDLE` | `1` | Conexiones mínimas inactivas en HikariCP. |
-| `FILE_UPLOAD_DIR` | `data/uploads` | Ruta local para documentos PDF, evidencias fotográficas QA y adjuntos de soporte. |
+| `STORAGE_PROVIDER` | `local` | Proveedor de almacenamiento binario: `local` (desarrollo/pruebas) o `s3` (Cloudflare R2 / S3 persistente en Render). |
+| `FILE_UPLOAD_DIR` | `data/uploads` | Ruta local para documentos PDF, evidencias fotográficas QA y adjuntos de soporte cuando `STORAGE_PROVIDER=local`. |
+| `STORAGE_S3_ENDPOINT` | *(vacío)* | Endpoint S3/R2 (ej. `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`) requerido cuando `STORAGE_PROVIDER=s3`. |
+| `STORAGE_S3_BUCKET` | *(vacío)* | Nombre del bucket R2/S3 (ej. `exportrace-uploads`). |
+| `STORAGE_S3_REGION` | `auto` | Región S3 (`auto` para Cloudflare R2). |
+| `STORAGE_S3_ACCESS_KEY_ID` | *(vacío)* | Access Key ID del token R2/S3 (gestionado como secreto en Render; jamás en Git). |
+| `STORAGE_S3_SECRET_ACCESS_KEY` | *(vacío)* | Secret Access Key del token R2/S3 (gestionado como secreto en Render; jamás en Git). |
+| `STORAGE_S3_KEY_PREFIX` | `exportrace` | Prefijo lógico de claves dentro del bucket R2/S3. |
+| `STORAGE_S3_PATH_STYLE_ACCESS` | `true` | Habilita acceso *path-style* recomendado para endpoints compatibles S3 como Cloudflare R2. |
 | `COLD_CHAIN_MAX_READING_AGE_HOURS` | `12` | Antigüedad máxima permitida (horas) de la última lectura térmica para autorizar despacho. |
 | `JIRA_ENABLED` | `false` | Habilita (`true`) o deshabilita (`false`) la sincronización en vivo con Jira Service Management Cloud. |
 | `JIRA_BASE_URL` | *(vacío)* | URL base de la instancia Atlassian Cloud (ej. `https://utp-team-f25gkbq9.atlassian.net`). |
@@ -255,8 +267,9 @@ El backend expone **18 controladores REST** bajo `/api` más los endpoints de ob
 | `GET` | `/api/lots/{id}` | `LOTS_VIEW` / `ADMINISTRADOR` / `SUPERADMIN` | Obtiene el detalle completo de un lote por ID. |
 | `GET` | `/api/lots/code/{code}` | `LOTS_VIEW` / `ADMINISTRADOR` / `SUPERADMIN` | Busca un lote por su código único (ej. `EXP-2026-001`). |
 | `GET` | `/api/lots/qr/{token}` | `LOTS_VIEW` / `ADMINISTRADOR` / `SUPERADMIN` | Consulta interna de lote por `qrToken`. |
-| `POST` | `/api/lots` | `LOTS_CREATE` (`PRODUCCION`, `ADMINISTRADOR`, `SUPERADMIN`) | Registra un nuevo lote, genera su `qrToken` UUID v4 y crea el primer hito en `lot_histories`. |
-| `PUT` | `/api/lots/{id}` | `LOTS_UPDATE` (`PRODUCCION`, `ADMINISTRADOR`, `SUPERADMIN`) | Actualiza datos permitidos del lote según reglas de máquina de estados. |
+| `POST` | `/api/lots` | `LOTS_CREATE` (`PRODUCCION`, `ADMINISTRADOR`, `SUPERADMIN`) | Registra un nuevo lote limpio (sin temperaturas ni documentos sintéticos), genera su `qrToken` UUID v4 y crea el primer hito en `lot_histories`. |
+| `PUT` | `/api/lots/{id}` | `LOTS_UPDATE` (`PRODUCCION`, `ADMINISTRADOR`, `SUPERADMIN`) | Actualiza datos permitidos del lote con bloqueo optimista (`@Version`), precisión decimal (`pesoNetoKg` canónico en kg y presentación exacta en `TN`/`KG`) y auditoría completa. |
+| `POST` | `/api/lots/{id}/cancel` | `PRODUCCION` (en `REGISTERED`/`PENDING_QA`), `ADMINISTRADOR`, `SUPERADMIN` (hasta `READY_FOR_CERTIFICATION`) | Anulación lógica auditada (`CANCELLED`) con motivo obligatorio (`>= 15` caracteres), rastro en `lot_histories` y `audit_logs`, sin borrado físico. Bloquea `REJECTED`, `IN_CERTIFICATION`, `CERTIFIED`, `READY_FOR_DISPATCH`, `DISPATCHED` y `CANCELLED` para todos los roles (`409 CONFLICT`). |
 | `PATCH` | `/api/lots/{id}/status` | `LOTS_UPDATE` / Roles operativos | Ejecuta transiciones válidas de estado del lote y registra auditoría en `lot_histories`. |
 | `GET` | `/api/lots/{id}/history` | `LOTS_VIEW` / `ADMINISTRADOR` / `SUPERADMIN` | Obtiene la línea de tiempo inmutable (`lot_histories`) del lote. |
 | `GET` | `/api/products` | Autenticado | Lista el catálogo de especies hidrobiológicas y sus umbrales térmicos. |
@@ -289,7 +302,8 @@ El backend expone **18 controladores REST** bajo `/api` más los endpoints de ob
 | `GET` | `/api/documents/lot/{lotId}/active` | `DocumentController` | Lista únicamente la última versión activa por tipo de documento. |
 | `POST` | `/api/documents/lot/{lotId}/upload` | `DocumentController` | Sube un documento PDF real versionado automáticamente (`v1`, `v2`, ...) con hash SHA-256. |
 | `POST` | `/api/documents/lot/{lotId}` | `DocumentController` | Registra metadatos de documento del lote. |
-| `GET` | `/api/documents/download/{fileName:.+}` | `DocumentController` | Descarga un documento PDF verificando su integridad SHA-256. |
+| `GET` | `/api/documents/{id}/download` | `DocumentController` | Descarga binaria autenticada de un documento PDF real por ID (validación de archivo físico, SHA-256 y `Content-Disposition`). |
+| `GET` | `/api/documents/download/{fileName:.+}` | `DocumentController` | Descarga un documento PDF por nombre de archivo verificando su integridad SHA-256. |
 | `GET` | `/api/certifications` | `CertificationController` | Lista todos los expedientes de certificación sanitaria SANIPES. |
 | `GET` | `/api/certifications/lot/{lotId}` | `CertificationController` | Obtiene la certificación sanitaria asociada a un lote. |
 | `POST` | `/api/certifications/lot/{lotId}/request` | `CertificationController` | Inicia el trámite de certificación sanitaria SANIPES validando prerrequisitos QA y cadena de frío. |
@@ -447,7 +461,15 @@ stateDiagram-v2
     CERTIFICATION_IN_PROGRESS --> CERTIFIED: Emisión Certificado Sanitario SANIPES
     CERTIFIED --> READY_FOR_DISPATCH: Habilitación de embarque
     READY_FOR_DISPATCH --> DISPATCHED: Despacho autorizado (Frío <= 12h y 0 alertas abiertas)
+    REGISTERED --> CANCELLED: Anulación lógica auditada (>=15 chars)
+    UNDER_QA_INSPECTION --> CANCELLED: Anulación (ADMIN/SUPERADMIN)
+    QA_OBSERVED --> CANCELLED: Anulación (ADMIN/SUPERADMIN)
+    READY_FOR_CERTIFICATION --> CANCELLED: Anulación sin trámite SANIPES (ADMIN/SUPERADMIN)
 ```
+
+> **Regla de Inmutabilidad Terminal (`v1.0.0-rc.3`)**: `REJECTED` (descarte técnico definitivo), `IN_CERTIFICATION`, `CERTIFIED`, `READY_FOR_DISPATCH`, `DISPATCHED` y `CANCELLED` bloquean la transición hacia `CANCELLED` para **todos los roles** (incluyendo `ADMINISTRADOR` y `SUPERADMIN`, respondiendo `409 CONFLICT`).
+
+- **Precisión Canónica de Pesos (`v1.0.0-rc.3`)**: El almacenamiento canónico permanece en `peso_neto_kg` (`Double` en kilogramos). `ProductionInfoDTO` expone `netWeightKg` y deriva `quantity` mediante `BigDecimal` exacto (`pesoNetoKg / 1000` para `TN`, `pesoNetoKg` para `KG`), evitando redondeos indebidos de toneladas (p. ej. `28.5 TN` y `28.125 TN` se conservan íntegros en listado, detalle y edición).
 
 - **Evidencias Fotográficas QA (`qa_evidences`) y Documentos (`documents`)**: Cada archivo subido se valida por tipo MIME y firma mágica, se almacena con nombre UUID y se registra su hash criptográfico **SHA-256** para verificación posterior de no alteración.
 - **Control de Cadena de Frío (`cold_chain_records` y `cold_chain_incidents`)**: Evalúa automáticamente cada lectura contra los umbrales térmicos de la especie (`temp_optima_min`, `temp_optima_max`, `temp_critica_max`). Si existe una excursión térmica no resuelta o la última lectura supera las `12` horas (`COLD_CHAIN_MAX_READING_AGE_HOURS`), el backend bloquea la autorización de despacho.
@@ -534,21 +556,23 @@ La migración remota sobre `db_ad18ce_exportracebd` (`mysql5049.site4now.net:330
 
 ## 18. Pruebas Automatizadas y Comandos para Ejecutarlas
 
-El proyecto cuenta con **177 pruebas automatizadas** distribuidas en **20 suites de prueba** bajo `src/test/java/com/exportrace/`:
+El proyecto cuenta con **192 pruebas automatizadas** distribuidas en **20 suites de prueba** bajo `src/test/java/com/exportrace/`:
 
 ```bash
-# Ejecutar toda la suite de 177 pruebas automatizadas
+# Ejecutar toda la suite de pruebas automatizadas
 mvn -B clean test
 
-# Ejecutar una suite específica (ej. regresión RBAC, incidencias y scripts SQL v2)
-mvn -B test -Dtest=IncidentRbacRegressionIntegrationTest
+# Ejecutar suites focalizadas de cierre UAT RC.3 y almacenamiento S3/R2
+mvn -B test -Dtest=UatRc3ClosureServiceTest,S3CompatibleObjectStorageServiceTest
 
 # Ejecutar pruebas y empaquetar el JAR ejecutable
 mvn -B clean test package
 ```
 
 ### Cobertura de las Suites Principales
-- `IncidentRbacRegressionIntegrationTest`: 18 escenarios `INC-RBAC-01` a `INC-RBAC-18` (creación de incidencias por los 6 roles), prevención de escalamiento de privilegios `BR-01` (`PRIVILEGE_ESCALATION_BLOCKED`), diferenciación `SESSION_REVOKED` vs `JWT_EXPIRED` y pruebas transaccionales `v2` de los scripts `07`, `08` y `03` (idempotencia, rollback ante conflicto y validación de 237 registros).
+- `UatRc3ClosureServiceTest`: Cierre UAT `v1.0.0-rc.3` (`BR-UAT-01`..`07`): alta limpia sin temperaturas/documentos sintéticos, edición y anulación controlada (`POST /api/lots/{id}/cancel`), bloqueo de `REJECTED -> CANCELLED` para `PRODUCCION`/`ADMINISTRADOR`/`SUPERADMIN`, precisión decimal de pesos (`28.5 TN`, `28.125 TN`, enteros y `KG`), descarga binaria segura de PDFs, saneamiento `500`/`503` con `correlationId` e idempotencia concurrente (`X-Idempotency-Key` con 4 hilos simultáneos).
+- `S3CompatibleObjectStorageServiceTest`: Pruebas unitarias del adaptador S3/Cloudflare R2 (`STORAGE_PROVIDER=s3`), validación de prefijo de claves, `PutObject`/`GetObject`/SHA-256 y fail-closed ante configuración incompleta.
+- `IncidentRbacRegressionIntegrationTest`: 18 escenarios `INC-RBAC-01` a `INC-RBAC-18` (creación de incidencias por los 6 roles), prevención de escalamiento de privilegios `BR-01` (`PRIVILEGE_ESCALATION_BLOCKED`), diferenciación `SESSION_REVOKED` vs `JWT_EXPIRED` y pruebas transaccionales `v2` de los scripts `07`, `08` y `03`.
 - `MysqlMigrationAndConcurrencyIntegrationTest`: Migración SQLite → MySQL 8.0, validación de esquema con `ddl-auto=validate`, 12 hilos de escritura concurrente en InnoDB sin bloqueos y Optimistic Locking (`@Version`).
 - `PostgresqlMigrationAndConcurrencyIntegrationTest`: Validación integral del perfil de contingencia PostgreSQL 16 (`PG-01` a `PG-25`).
 - `SecurityRbacIntegrationTest`, `UserDeactivationSecurityTest`, `PrometheusMonitoringSecurityIntegrationTest`, `ServiceRequestCatalogAndSyncIntegrationTest`, `JiraIncidentSyncTest`, `LotStateMachineServiceTest`, `ColdChainServiceTest`, `ColdChainFreshnessTest`, `QualityReinspectionServiceTest`, `QaEvidenceServiceTest`, `DocumentVersioningServiceTest`.
@@ -564,29 +588,36 @@ El workflow **ExporTrace CI** se ejecuta automáticamente en cada `push` y `pull
 3. Ejecuta `mvn -B clean test` (validando la suite de pruebas contra MySQL 8, PostgreSQL 16 y SQLite).
 4. Empaqueta el artefacto `target/exportrace-ica-backend-1.0.0.jar` (`mvn -B package -DskipTests`) y lo publica como artefacto del workflow.
 
-### 19.2. Procedimiento Controlado de Despliegue en Render (`exportrace-backend`)
+### 19.2. Procedimiento Controlado de Despliegue en Render (`exportrace-backend`) y Rollback (`v1.0.0-rc.3`)
+
 El servicio en Render utiliza el [`Dockerfile`](./Dockerfile) multi-etapa de la raíz del repositorio y despliega desde la rama `main`:
-1. Verificar que las variables de entorno en Render estén guardadas (*Save only*): `SPRING_PROFILES_ACTIVE=mysql`, `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JPA_DDL_AUTO=validate`, `EXPORTRACE_SEED_DEMO_DATA=false`, `JWT_SECRET`, `CORS_ALLOWED_ORIGINS`, `JIRA_*` y `MONITORING_TOKEN`.
-2. Fusionar el Pull Request **#7** (`release/v1.0.0-rc.2` → `main`) en `Integrador_II_Backend`.
-3. Verificar en los logs de despliegue de Render la inicialización de `ExporTraceMysqlHikariPool` y la validación exitosa de las 23 tablas por Hibernate.
-4. Confirmar `GET https://exportrace-backend.onrender.com/api/health` → `{"status":"UP","database":"MySQL (8.0.46)",...}`.
+
+#### Despliegue Controlado (`v1.0.0-rc.3`)
+1. **Respaldo previo obligatorio**: Confirmar el último respaldo horario exitoso de MySQL 8 (`ExporTrace_MySQL_Backup_Hourly`, copia 3-2-1 verificada por SHA-256). No requiere cambios DDL en MySQL 8 (`JPA_DDL_AUTO=validate` intacto sobre las 23 tablas).
+2. **Variables de entorno en Render**: Verificar `SPRING_PROFILES_ACTIVE=mysql`, `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JPA_DDL_AUTO=validate`, `EXPORTRACE_SEED_DEMO_DATA=false`, `JWT_SECRET`, `CORS_ALLOWED_ORIGINS`, `JIRA_*`, `MONITORING_TOKEN` y `STORAGE_PROVIDER`.
+   - Mantener `STORAGE_PROVIDER=local` hasta concluir la validación de laboratorio de Cloudflare R2 y el saneamiento/inventario de referencias históricas.
+   - Al activar Cloudflare R2 en un cambio separado: configurar `STORAGE_PROVIDER=s3` junto con `STORAGE_S3_ENDPOINT`, `STORAGE_S3_BUCKET`, `STORAGE_S3_REGION=auto`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY`, `STORAGE_S3_KEY_PREFIX` y `STORAGE_S3_PATH_STYLE_ACCESS=true`.
+3. **Publicación controlada**: Fusionar la rama de cierre `v1.0.0-rc.3` hacia `main` tras aprobación de CI y etiquetar `v1.0.0-rc.3`.
+4. **Verificación post-despliegue**:
+   - Confirmar en logs el arranque de `ExporTraceMysqlHikariPool` y la validación `ddl-auto=validate` de las 23 tablas.
+   - Verificar `GET https://exportrace-backend.onrender.com/api/health` → `{"status":"UP","database":"MySQL (8.0.46)",...}` y `GET /actuator/health` → `{"status":"UP"}`.
+   - Ejecutar prueba humo: login, creación/edición de lote con peso decimal (`28.5 TN`), validación de descarga PDF y reporte de incidencia.
+
+#### Procedimiento de Rollback Seguro
+1. **Rollback de aplicación en Render (< 5 min)**: En el panel de Render (`exportrace-backend` → *Events*), ejecutar **Rollback to previous deploy** hacia el commit/tag `v1.0.0-rc.2` (no requiere reversión de esquema porque `v1.0.0-rc.3` no altera DDL).
+2. **Rollback de almacenamiento (si `STORAGE_PROVIDER=s3` fue activado)**: Cambiar `STORAGE_PROVIDER=local` en Render Environment Variables y reiniciar el servicio.
+3. **Rollback de datos (solo ante corrupción crítica)**: Restaurar desde el último respaldo verificado SHA-256 usando `05_restore_mysql_smarterasp.ps1` sobre instancia aislada primero y luego en ventana de mantenimiento controlada.
 
 ---
 
-## 20. Limitaciones Conocidas, Riesgos Pendientes y Estado Real de la Versión `v1.0.0-rc.2`
+## 20. Limitaciones Conocidas, Riesgos Pendientes y Estado Real de la Versión `v1.0.0-rc.3`
 
-### 20.1. Tabla de Estado Real Diferenciado por Actividad (`v1.0.0-rc.2`)
+### 20.1. Tabla de Estado Real Diferenciado por Actividad (`v1.0.0-rc.3`)
 
 | Actividad / Componente | Estado Real Actual | Detalle y Evidencia |
 | :--- | :--- | :--- |
-| **Desarrollo y pruebas locales (Backend + Frontend)** | **COMPLETADO (`PASS`)** | `177/177` pruebas automatizadas aprobadas en Maven (`0` fallos) y compilación `tsc -b && vite build` exitosa. |
-| **Migración remota MySQL 8.0.46 (SmarterASP.NET)** | **COMPLETADA Y VALIDADA (`PASS`)** | `23` tablas `InnoDB` (`utf8mb4_unicode_ci`) y **`237` registros** validados en `db_ad18ce_exportracebd` (`mysql5049.site4now.net:3306`) mediante scripts `07 v2`, `08 v2` y `03 v2` sobre `TLSv1.3`. |
-| **Publicación de ramas `release/v1.0.0-rc.2` y PRs** | **COMPLETADA** | Ramas `release/v1.0.0-rc.2` publicadas sin secretos ni volcados sensibles (`BR-05`). PR **#7** (Backend) y PR **#8** (Frontend) abiertos hacia `main`. |
-| **GitHub Actions CI en PR #7 y PR #8** | **APROBADO (`SUCCESS`)** | Workflows `ExporTrace CI` verificados en verde antes y después de la actualización documental. |
-| **Merge de PR #7 y PR #8 a `main` y creación de tag `v1.0.0-rc.2`** | **PENDIENTE** | Detenido intencionalmente hasta la aprobación final del responsable del proyecto. |
-| **Despliegue de `v1.0.0-rc.2` en Render** | **PENDIENTE** | El servicio actualmente desplegado en Render aún ejecuta el release anterior (`v1.0.0-rc.1` con SQLite) hasta que se realice el merge a `main`. |
-| **Validación funcional en la nube (Render + SmarterASP.NET + Jira)** | **PENDIENTE** | Se ejecutará inmediatamente después del despliegue de `v1.0.0-rc.2` en Render. |
-| **Certificado TLS X.509 con SAN para `sslMode=VERIFY_IDENTITY`** | **PENDIENTE DEL PROVEEDOR** | `mysql5049.site4now.net:3306` presenta actualmente un certificado autogenerado por MySQL (`CN=MySQL_Server_8.0.21_Auto_Generated_Server_Certificate`) sin extensión SAN. El código mantiene `VERIFY_IDENTITY` como valor seguro por defecto, mientras el ticket con soporte de SmarterASP.NET sigue pendiente. |
-| **Uso de `sslMode=REQUIRED` en conexión remota a SmarterASP.NET** | **EXCEPCIÓN TEMPORAL ACADÉMICA** | Cifra el canal JDBC con `TLSv1.3` (`TLS_AES_256_GCM_SHA384`) según la plantilla oficial del proveedor, pero no valida la identidad X.509 del hostname hasta que el proveedor instale el certificado con SAN. |
-| **Persistencia de archivos adjuntos locales en Render Free** | **LIMITACIÓN PENDIENTE** | `PersistentFileStorageService` guarda archivos en `./data/uploads` dentro del contenedor. En el plan gratuito de Render (sin Persistent Disk ni S3), el sistema de archivos local del contenedor es efímero ante redespliegues, aunque los adjuntos de incidencias y solicitudes de servicio sí quedan respaldados en Jira Service Management Cloud. |
-| **Automatización programada de respaldos, simulacro de restauración y estrategia 3-2-1** | **PENDIENTE DE EVIDENCIA EN PRODUCCIÓN** | Los scripts [`04_backup_mysql_smarterasp.ps1`](./database/mysql/smarterasp/04_backup_mysql_smarterasp.ps1) y [`05_restore_mysql_smarterasp.ps1`](./database/mysql/smarterasp/05_restore_mysql_smarterasp.ps1) están implementados y se generó el respaldo manual pre-migración (`ExporTrace_MySQL_Pre_RC2_2026-11-30.sql`), pero la programación automática periódica y la distribución multirregión 3-2-1 no se declaran completadas sin evidencia operativa en nube. |
+| **Despliegue base `v1.0.0-rc.2` en Render + MySQL 8.0.46 (SmarterASP.NET)** | **EN OPERACIÓN (`PASS`)** | `23` tablas `InnoDB` (`utf8mb4_unicode_ci`), integración Jira Service Management Cloud, monitoreo Prometheus/Grafana/Alertmanager y respaldos horarios automáticos 3-2-1 validados. |
+| **Cierre funcional UAT `v1.0.0-rc.3` (`BR-UAT-01` a `BR-UAT-07` + precisión de pesos + bloqueo `REJECTED -> CANCELLED`)** | **COMPLETADO EN RAMA LOCAL (`fix/uat-rc3-closure`)** | Validado con suite automatizada Maven (`0` fallos), pruebas frontend Vitest + build + lint (`0` errores) y aceptación visual UAT. Pendiente de autorización explícita para `push`, PR, merge, tag `v1.0.0-rc.3` y despliegue en Render. |
+| **Certificado TLS X.509 con SAN para `sslMode=VERIFY_IDENTITY`** | **EXCEPCIÓN TEMPORAL ACADÉMICA (PENDIENTE DEL PROVEEDOR)** | `mysql5049.site4now.net:3306` presenta certificado autogenerado por MySQL sin SAN; se opera sobre `TLSv1.3` (`TLS_AES_256_GCM_SHA384`) con `sslMode=REQUIRED` hasta atención del proveedor. |
+| **Almacenamiento persistente Cloudflare R2 (`STORAGE_PROVIDER=s3`)** | **ADAPTADOR IMPLEMENTADO / PENDIENTE DE ACTIVACIÓN EN NUBE** | `S3CompatibleObjectStorageService` implementado y probado en pruebas unitarias; requiere prueba de laboratorio en bucket R2 dedicado y revisión de metadatos históricos locales antes de activar `STORAGE_PROVIDER=s3` en Render. |
+| **Independencia operativa de scripts de respaldo Semana 16** | **PROCEDIMIENTO PREPARADO / PENDIENTE DE APLICACIÓN CONTROLADA** | La tarea horaria activa `ExporTrace_MySQL_Backup_Hourly` continúa operando sin interrupción; el procedimiento de copia operativa versionada fuera del repositorio (`C:\ExporTrace_Backups\mysql\scripts\`) queda documentado y listo para ejecución controlada cuando se autorice. |
