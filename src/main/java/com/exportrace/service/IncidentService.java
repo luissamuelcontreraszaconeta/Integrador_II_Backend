@@ -24,7 +24,11 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
@@ -32,8 +36,19 @@ import java.util.stream.Collectors;
 public class IncidentService {
 
     private static final Logger log = LoggerFactory.getLogger(IncidentService.class);
+    private static final long IDEMPOTENCY_TTL_MILLIS = 5 * 60 * 1000L;
+
+    private static final class IdempotencyEntry {
+        final CompletableFuture<IncidentDTO> future = new CompletableFuture<>();
+        volatile long expiresAtMillis;
+
+        IdempotencyEntry(long expiresAtMillis) {
+            this.expiresAtMillis = expiresAtMillis;
+        }
+    }
 
     private final AtomicLong codeSequenceGenerator = new AtomicLong(0);
+    private final Map<String, IdempotencyEntry> idempotencyCache = new ConcurrentHashMap<>();
 
     @Autowired
     private IncidentReportRepository incidentReportRepository;
@@ -80,6 +95,63 @@ public class IncidentService {
     }
 
     public IncidentDTO createIncident(
+            CreateIncidentRequest req,
+            org.springframework.web.multipart.MultipartFile attachmentFile,
+            String userEmail,
+            HttpServletRequest httpRequest) {
+
+        String idempotencyCacheKey = resolveIdempotencyCacheKey(userEmail, httpRequest);
+        IdempotencyEntry ownedEntry = null;
+        if (idempotencyCacheKey != null) {
+            pruneExpiredIdempotencyEntries();
+            IdempotencyEntry candidate = new IdempotencyEntry(System.currentTimeMillis() + IDEMPOTENCY_TTL_MILLIS);
+            IdempotencyEntry existing = idempotencyCache.putIfAbsent(idempotencyCacheKey, candidate);
+            if (existing != null) {
+                if (existing.expiresAtMillis > System.currentTimeMillis()) {
+                    try {
+                        IncidentDTO deduped = existing.future.join();
+                        if (deduped != null) {
+                            log.info("[IncidentService] Idempotent/concurrent retry detected for key '{}'; returning existing incident {}",
+                                    idempotencyCacheKey, deduped.getCode());
+                            return deduped;
+                        }
+                    } catch (CompletionException ce) {
+                        // First caller failed; allow fresh attempt by replacing expired/failed entry
+                        idempotencyCache.remove(idempotencyCacheKey, existing);
+                        existing = idempotencyCache.putIfAbsent(idempotencyCacheKey, candidate);
+                        if (existing != null) {
+                            return existing.future.join();
+                        }
+                        ownedEntry = candidate;
+                    }
+                } else {
+                    idempotencyCache.remove(idempotencyCacheKey, existing);
+                    if (idempotencyCache.putIfAbsent(idempotencyCacheKey, candidate) == null) {
+                        ownedEntry = candidate;
+                    }
+                }
+            } else {
+                ownedEntry = candidate;
+            }
+        }
+
+        try {
+            IncidentDTO result = executeCreateIncident(req, attachmentFile, userEmail, httpRequest);
+            if (ownedEntry != null) {
+                ownedEntry.expiresAtMillis = System.currentTimeMillis() + IDEMPOTENCY_TTL_MILLIS;
+                ownedEntry.future.complete(result);
+            }
+            return result;
+        } catch (RuntimeException ex) {
+            if (ownedEntry != null) {
+                idempotencyCache.remove(idempotencyCacheKey, ownedEntry);
+                ownedEntry.future.completeExceptionally(ex);
+            }
+            throw ex;
+        }
+    }
+
+    private IncidentDTO executeCreateIncident(
             CreateIncidentRequest req,
             org.springframework.web.multipart.MultipartFile attachmentFile,
             String userEmail,
@@ -542,5 +614,21 @@ public class IncidentService {
             return fileStorageService.storeDocument(file, "incidents");
         }
         return fileStorageService.storeEvidence(file, "incidents");
+    }
+
+    private String resolveIdempotencyCacheKey(String userEmail, HttpServletRequest httpRequest) {
+        if (httpRequest == null || userEmail == null || userEmail.isBlank()) {
+            return null;
+        }
+        String rawKey = httpRequest.getHeader("X-Idempotency-Key");
+        if (rawKey == null || rawKey.trim().length() < 8 || rawKey.trim().length() > 128) {
+            return null;
+        }
+        return userEmail.trim().toLowerCase() + ":" + rawKey.trim();
+    }
+
+    private void pruneExpiredIdempotencyEntries() {
+        long now = System.currentTimeMillis();
+        idempotencyCache.entrySet().removeIf(entry -> entry.getValue().future.isDone() && entry.getValue().expiresAtMillis <= now);
     }
 }
