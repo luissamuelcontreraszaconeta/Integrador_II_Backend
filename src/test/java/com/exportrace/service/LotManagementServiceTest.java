@@ -89,8 +89,9 @@ public class LotManagementServiceTest {
         List<LotHistory> history = lotHistoryRepository.findByLoteIdOrderByFechaCambioDesc(savedLot.getId());
         assertFalse(history.isEmpty());
 
+        // BR-UAT-02: Nuevo lote no debe generar lecturas sintéticas de cadena de frío
         List<ColdChainRecord> ccr = coldChainRepository.findByLoteIdOrderByFechaHoraDesc(savedLot.getId());
-        assertFalse(ccr.isEmpty());
+        assertTrue(ccr.isEmpty());
     }
 
     @Test

@@ -212,6 +212,7 @@ public class CrossRoleLotVisibilityIntegrationTest {
                 .andReturn();
 
         String lotId = objectMapper.readTree(createRes.getResponse().getContentAsString()).get("id").asText();
+        registerRealColdChainAndDocument(lotId);
 
         // QA registers CONFORME inspection
         QAInspectionDTO qaDto = new QAInspectionDTO();
@@ -253,6 +254,7 @@ public class CrossRoleLotVisibilityIntegrationTest {
                 .andReturn();
 
         String lotId = objectMapper.readTree(createRes.getResponse().getContentAsString()).get("id").asText();
+        registerRealColdChainAndDocument(lotId);
 
         // QA approves inspection -> READY_FOR_CERTIFICATION
         QAInspectionDTO qaDto = new QAInspectionDTO();
@@ -295,6 +297,7 @@ public class CrossRoleLotVisibilityIntegrationTest {
                 .andReturn();
 
         String lotId = objectMapper.readTree(createRes.getResponse().getContentAsString()).get("id").asText();
+        registerRealColdChainAndDocument(lotId);
 
         // QA inspection CONFORME
         QAInspectionDTO qaDto = new QAInspectionDTO();
@@ -433,8 +436,8 @@ public class CrossRoleLotVisibilityIntegrationTest {
             }
             assertNotNull(seededLot, "El lote inicial EXP-2026-001 debe ser visible para el rol autorizado");
             assertNotNull(createdLot, "El lote creado por API debe ser igualmente visible para el mismo rol autorizado");
-            assertTrue(createdLot.get("documents").size() >= 2, "El lote creado por API debe contar con su documentación inicial en BD");
-            assertTrue(createdLot.get("coldChainLogs").size() >= 1, "El lote creado por API debe contar con su lectura térmica inicial en BD");
+            assertEquals(0, createdLot.get("documents").size(), "BR-UAT-03: El lote recién creado por API no debe tener documentos ficticios");
+            assertEquals(0, createdLot.get("coldChainLogs").size(), "BR-UAT-02: El lote recién creado por API no debe tener lecturas térmicas ficticias");
             assertEquals(6, createdLot.get("timeline").size(), "El lote creado por API debe exponer las 6 etapas del timeline");
         }
     }
@@ -450,6 +453,7 @@ public class CrossRoleLotVisibilityIntegrationTest {
                 .andExpect(status().isOk())
                 .andReturn();
         String lotId = objectMapper.readTree(createRes.getResponse().getContentAsString()).get("id").asText();
+        registerRealColdChainAndDocument(lotId);
 
         // Advance lot through QA -> Certification -> Ready for Dispatch -> Dispatched
         QAInspectionDTO qaDto = new QAInspectionDTO();
@@ -538,5 +542,30 @@ public class CrossRoleLotVisibilityIntegrationTest {
         assertEquals(prodNode.get("code").asText(), logNode.get("code").asText());
         assertEquals(prodNode.get("status").asText(), logNode.get("status").asText());
         assertEquals(prodNode.get("version").asLong(), logNode.get("version").asLong());
+    }
+
+    private void registerRealColdChainAndDocument(String lotId) throws Exception {
+        mockMvc.perform(post("/api/cold-chain/lot/" + lotId)
+                        .header("Authorization", "Bearer " + tokenQa)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "temperature", -20.5,
+                                "location", "Cámara #01 - Paita",
+                                "observations", "Lectura térmica real registrada para flujo CROSS"
+                        ))))
+                .andExpect(status().isOk());
+
+        org.springframework.mock.web.MockMultipartFile pdfFile = new org.springframework.mock.web.MockMultipartFile(
+                "file",
+                "declaracion_jurada_origen.pdf",
+                "application/pdf",
+                "%PDF-1.4\n%CrossRoleTest\n%%EOF".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+        );
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .multipart("/api/documents/lot/" + lotId + "/upload")
+                        .file(pdfFile)
+                        .param("tipo", "DECLARACION_JURADA")
+                        .header("Authorization", "Bearer " + tokenProduccion))
+                .andExpect(status().isOk());
     }
 }
