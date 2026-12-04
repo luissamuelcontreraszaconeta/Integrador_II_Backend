@@ -9,12 +9,14 @@ public class LotDocumentDTO {
     private String uploadedAt;
     private String uploadedBy;
     private String fileUrl;
+    private String downloadUrl;
     private String size;
     private boolean required;
     private Integer version = 1;
     private String sha256;
     private Boolean active = true;
     private String mimeType;
+    private boolean hasPhysicalFile;
 
     public LotDocumentDTO() {}
 
@@ -30,12 +32,21 @@ public class LotDocumentDTO {
             this.sha256 = doc.getSha256();
             this.active = doc.getActive() != null ? doc.getActive() : true;
             this.mimeType = doc.getMimeType();
+            this.hasPhysicalFile = doc.getFilePath() != null && !doc.getFilePath().trim().isEmpty();
+            this.downloadUrl = (doc.getId() != null && this.hasPhysicalFile)
+                    ? "/api/documents/" + doc.getId() + "/download"
+                    : null;
             if (doc.getFileSize() != null && doc.getFileSize() > 0) {
-                this.size = String.format("%.2f MB", doc.getFileSize() / (1024.0 * 1024.0));
+                if (doc.getFileSize() < 1024 * 1024) {
+                    this.size = String.format("%.1f KB", doc.getFileSize() / 1024.0);
+                } else {
+                    this.size = String.format("%.2f MB", doc.getFileSize() / (1024.0 * 1024.0));
+                }
             } else {
-                this.size = "2.4 MB";
+                this.size = "Sin archivo";
             }
-            this.required = true;
+            this.required = "DECLARACION_JURADA".equalsIgnoreCase(doc.getTipo())
+                    || "TICKET_PESAJE".equalsIgnoreCase(doc.getTipo());
         }
     }
 
@@ -58,6 +69,9 @@ public class LotDocumentDTO {
     public String getFileUrl() { return fileUrl; }
     public void setFileUrl(String fileUrl) { this.fileUrl = fileUrl; }
 
+    public String getDownloadUrl() { return downloadUrl; }
+    public void setDownloadUrl(String downloadUrl) { this.downloadUrl = downloadUrl; }
+
     public String getSize() { return size; }
     public void setSize(String size) { this.size = size; }
 
@@ -75,4 +89,7 @@ public class LotDocumentDTO {
 
     public String getMimeType() { return mimeType; }
     public void setMimeType(String mimeType) { this.mimeType = mimeType; }
+
+    public boolean isHasPhysicalFile() { return hasPhysicalFile; }
+    public void setHasPhysicalFile(boolean hasPhysicalFile) { this.hasPhysicalFile = hasPhysicalFile; }
 }

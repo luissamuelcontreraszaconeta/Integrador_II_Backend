@@ -206,8 +206,10 @@ public class LotStateMachineService {
                     "BLOQUEO P0: No se puede iniciar certificación porque existe una desviación crítica de temperatura en cadena de frío.");
         }
 
-        // Caso 6: Documentación obligatoria incompleta
-        List<Document> docs = documentRepository.findByLoteId(lot.getId());
+        // Caso 6: Documentación obligatoria incompleta (solo contar documentos activos)
+        List<Document> docs = documentRepository.findByLoteId(lot.getId()).stream()
+                .filter(d -> !Boolean.FALSE.equals(d.getActive()))
+                .toList();
         if (docs.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
                     "BLOQUEO P0: No se puede iniciar certificación porque la documentación obligatoria del expediente digital está incompleta.");
@@ -285,7 +287,14 @@ public class LotStateMachineService {
     }
 
     private void validateCanCancel(LotStatus current, Lot lot) {
-        if (current == LotStatus.DISPATCHED || current == LotStatus.CERTIFIED || current == LotStatus.IN_CERTIFICATION) {
+        if (current == LotStatus.CANCELLED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "El lote " + lot.getCodigo() + " ya se encuentra ANULADO.");
+        }
+        if (current == LotStatus.DISPATCHED
+                || current == LotStatus.READY_FOR_DISPATCH
+                || current == LotStatus.CERTIFIED
+                || current == LotStatus.IN_CERTIFICATION) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "BLOQUEO P0: No se puede anular un lote en proceso avanzado de certificación o despacho (" + current.getEtiqueta() + ").");
         }

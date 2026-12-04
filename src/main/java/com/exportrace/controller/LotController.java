@@ -1,5 +1,6 @@
 package com.exportrace.controller;
 
+import com.exportrace.dto.CancelLotRequest;
 import com.exportrace.dto.CreateLotRequest;
 import com.exportrace.dto.LotDTO;
 import com.exportrace.dto.LotStatusUpdateRequest;
@@ -67,6 +68,17 @@ public class LotController {
         String email = authentication != null ? authentication.getName() : "produccion@exportrace.pe";
         LotDTO updated = lotService.updateLot(id, request, email);
         return ResponseEntity.ok(updated);
+    }
+
+    @PostMapping("/{id}/cancel")
+    @PreAuthorize("(hasAuthority('LOTS_UPDATE') or hasAnyRole('PRODUCCION', 'ADMINISTRADOR', 'SUPERADMIN')) and !hasAnyRole('QA', 'LOGISTICA', 'GERENCIA')")
+    public ResponseEntity<LotDTO> cancelLot(
+            @PathVariable Long id,
+            @Valid @RequestBody CancelLotRequest request,
+            Authentication authentication) {
+        String email = authentication != null ? authentication.getName() : "admin@exportrace.pe";
+        LotDTO cancelled = lotService.cancelLot(id, request, email);
+        return ResponseEntity.ok(cancelled);
     }
 
     @PatchMapping("/{id}/status")
