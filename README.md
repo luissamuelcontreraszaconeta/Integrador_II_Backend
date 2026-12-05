@@ -78,7 +78,7 @@ Todas las versiones han sido verificadas directamente contra [`pom.xml`](./pom.x
 | **JJWT (JSON Web Token)** | `io.jsonwebtoken:jjwt-api`, `jjwt-impl`, `jjwt-jackson` | `0.11.5` | Emisión, firma HMAC-SHA256 y validación de tokens de acceso JWT. |
 | **AWS SDK v2 S3 (Cloudflare R2)** | `software.amazon.awssdk:s3` | `2.25.60` | Adaptador `S3CompatibleObjectStorageService` para almacenamiento persistente en Cloudflare R2 / S3 (`STORAGE_PROVIDER=s3`). |
 | **Spring Boot Actuator & Micrometer** | `spring-boot-starter-actuator`, `micrometer-registry-prometheus` | `3.2.5` / `1.12.5` | Health check (`/actuator/health`) y exportación de métricas (`/actuator/prometheus`). |
-| **JUnit 5 & Spring Boot Test** | `spring-boot-starter-test` | `3.2.5` | Suite de `192` pruebas automatizadas (unitarias, MockMvc, concurrencia, S3/R2, cierre UAT RC.3 e integración). |
+| **JUnit 5 & Spring Boot Test** | `spring-boot-starter-test` | `3.2.5` | Suite de `195` pruebas automatizadas (unitarias, MockMvc, concurrencia, S3/R2, cierre UAT RC.3 e integración). |
 
 ---
 
@@ -302,7 +302,8 @@ El backend expone **18 controladores REST** bajo `/api` más los endpoints de ob
 | `GET` | `/api/documents/lot/{lotId}/active` | `DocumentController` | Lista únicamente la última versión activa por tipo de documento. |
 | `POST` | `/api/documents/lot/{lotId}/upload` | `DocumentController` | Sube un documento PDF real versionado automáticamente (`v1`, `v2`, ...) con hash SHA-256. |
 | `POST` | `/api/documents/lot/{lotId}` | `DocumentController` | Registra metadatos de documento del lote. |
-| `GET` | `/api/documents/{id}/download` | `DocumentController` | Descarga binaria autenticada de un documento PDF real por ID (validación de archivo físico, SHA-256 y `Content-Disposition`). |
+| `GET` | `/api/documents/{id}/download` | `DocumentController` | Descarga binaria autenticada de un documento PDF real por ID (validación de archivo físico, integridad SHA-256 y `Content-Disposition`). |
+| `GET` | `/api/documents/{id}/verify` | `DocumentController` | Verificación bajo demanda (1 documento) de disponibilidad física e integridad SHA-256 (`AVAILABLE`/`UNAVAILABLE`/`STORAGE_UNAVAILABLE` y `VERIFIED`/`COMPROMISED`/`UNCHECKED`). |
 | `GET` | `/api/documents/download/{fileName:.+}` | `DocumentController` | Descarga un documento PDF por nombre de archivo verificando su integridad SHA-256. |
 | `GET` | `/api/certifications` | `CertificationController` | Lista todos los expedientes de certificación sanitaria SANIPES. |
 | `GET` | `/api/certifications/lot/{lotId}` | `CertificationController` | Obtiene la certificación sanitaria asociada a un lote. |
@@ -556,7 +557,7 @@ La migración remota sobre `db_ad18ce_exportracebd` (`mysql5049.site4now.net:330
 
 ## 18. Pruebas Automatizadas y Comandos para Ejecutarlas
 
-El proyecto cuenta con **192 pruebas automatizadas** distribuidas en **20 suites de prueba** bajo `src/test/java/com/exportrace/`:
+El proyecto cuenta con **195 pruebas automatizadas** distribuidas en **20 suites de prueba** bajo `src/test/java/com/exportrace/`:
 
 ```bash
 # Ejecutar toda la suite de pruebas automatizadas

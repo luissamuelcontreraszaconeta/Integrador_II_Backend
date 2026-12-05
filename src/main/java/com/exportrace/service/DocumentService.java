@@ -161,7 +161,17 @@ public class DocumentService {
         return new LotDocumentDTO(savedDoc);
     }
 
-    public record DocumentDownload(Document document, Resource resource) {}
+    public record DocumentDownload(Document document, Resource resource, String integrityStatus) {}
+
+    public record DocumentVerificationResult(
+            Long documentId,
+            String name,
+            String availabilityStatus,
+            String integrityStatus,
+            String registeredSha256,
+            String computedSha256,
+            String message
+    ) {}
 
     public DocumentDownload downloadDocumentById(Long documentId) {
         Document doc = getDocumentById(documentId);
@@ -170,7 +180,98 @@ public class DocumentService {
                     "El documento '" + doc.getNombre() + "' no tiene un archivo físico disponible para descarga.");
         }
         Resource resource = fileStorageService.loadFileAsResource(doc.getFilePath());
-        return new DocumentDownload(doc, resource);
+        String integrityStatus = "UNCHECKED";
+        if (doc.getSha256() != null && !doc.getSha256().trim().isEmpty()) {
+            try (java.io.InputStream is = resource.getInputStream()) {
+                String actualSha = fileStorageService.calculateSha256(is);
+                if (doc.getSha256().equalsIgnoreCase(actualSha)) {
+                    integrityStatus = "VERIFIED";
+                } else {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT,
+                            "ALERTA DE INTEGRIDAD: El archivo '" + doc.getNombre() + "' no coincide con el hash SHA-256 registrado.");
+                }
+            } catch (ResponseStatusException rse) {
+                throw rse;
+            } catch (Exception e) {
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                        "No se pudo verificar la integridad del documento en almacenamiento persistente.");
+            }
+        }
+        return new DocumentDownload(doc, resource, integrityStatus);
+    }
+
+    /**
+     * Verificación bajo demanda (1 documento) de disponibilidad física e integridad SHA-256.
+     * Evita consultas masivas a almacenamiento externo durante el listado del lote (OBS-RC3-01).
+     */
+    public DocumentVerificationResult verifyDocument(Long documentId) {
+        Document doc = getDocumentById(documentId);
+        String registeredSha = doc.getSha256();
+        if (doc.getFilePath() == null || doc.getFilePath().trim().isEmpty()) {
+            return new DocumentVerificationResult(
+                    doc.getId(), doc.getNombre(),
+                    "UNAVAILABLE", "UNAVAILABLE",
+                    registeredSha, null,
+                    "Registro documental histórico sin archivo físico asociado."
+            );
+        }
+
+        Resource resource;
+        try {
+            resource = fileStorageService.loadFileAsResource(doc.getFilePath());
+        } catch (ResponseStatusException rse) {
+            if (rse.getStatusCode().value() == 404) {
+                return new DocumentVerificationResult(
+                        doc.getId(), doc.getNombre(),
+                        "UNAVAILABLE", "UNAVAILABLE",
+                        registeredSha, null,
+                        "El archivo físico no existe en almacenamiento persistente. Puede regularizarlo cargando una nueva versión."
+                );
+            }
+            if (rse.getStatusCode().value() == 503) {
+                return new DocumentVerificationResult(
+                        doc.getId(), doc.getNombre(),
+                        "STORAGE_UNAVAILABLE", "STORAGE_UNAVAILABLE",
+                        registeredSha, null,
+                        "El almacenamiento persistente es temporalmente inaccesible. Intente verificar nuevamente más tarde."
+                );
+            }
+            throw rse;
+        }
+
+        if (registeredSha == null || registeredSha.trim().isEmpty()) {
+            return new DocumentVerificationResult(
+                    doc.getId(), doc.getNombre(),
+                    "AVAILABLE", "UNCHECKED",
+                    null, null,
+                    "Archivo disponible, pero sin hash SHA-256 registrado en metadatos."
+            );
+        }
+
+        try (java.io.InputStream is = resource.getInputStream()) {
+            String computedSha = fileStorageService.calculateSha256(is);
+            if (registeredSha.equalsIgnoreCase(computedSha)) {
+                return new DocumentVerificationResult(
+                        doc.getId(), doc.getNombre(),
+                        "AVAILABLE", "VERIFIED",
+                        registeredSha, computedSha,
+                        "Archivo disponible e integridad criptográfica SHA-256 verificada."
+                );
+            }
+            return new DocumentVerificationResult(
+                    doc.getId(), doc.getNombre(),
+                    "AVAILABLE", "COMPROMISED",
+                    registeredSha, computedSha,
+                    "ALERTA: El archivo existe pero su hash SHA-256 no coincide con el registrado en metadatos."
+            );
+        } catch (Exception e) {
+            return new DocumentVerificationResult(
+                    doc.getId(), doc.getNombre(),
+                    "STORAGE_UNAVAILABLE", "STORAGE_UNAVAILABLE",
+                    registeredSha, null,
+                    "No se pudo leer el contenido binario para verificar integridad."
+            );
+        }
     }
 
     public Resource downloadDocumentFile(String storedFileName) {

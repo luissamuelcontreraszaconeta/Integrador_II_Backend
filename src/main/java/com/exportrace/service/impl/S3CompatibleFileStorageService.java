@@ -17,6 +17,7 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.ResponseBytes;
 import software.amazon.awssdk.core.exception.SdkClientException;
+import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -70,23 +71,91 @@ public class S3CompatibleFileStorageService implements FileStorageService {
         if (accessKeyId == null || accessKeyId.isBlank() || secretAccessKey == null || secretAccessKey.isBlank()) {
             throw new IllegalStateException("STORAGE_S3_ACCESS_KEY_ID y STORAGE_S3_SECRET_ACCESS_KEY son obligatorios cuando STORAGE_PROVIDER=s3.");
         }
+        if (containsControlCharsOrWhitespace(accessKeyId) || containsControlCharsOrWhitespace(secretAccessKey)) {
+            throw new IllegalStateException("Las credenciales S3 contienen espacios o caracteres de control no válidos.");
+        }
+
+        String trimmedBucket = bucketName.trim();
+        URI validatedEndpoint = (endpoint != null && !endpoint.isBlank())
+                ? validateAndNormalizeEndpoint(endpoint, trimmedBucket)
+                : null;
 
         S3ClientBuilder builder = S3Client.builder()
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accessKeyId, secretAccessKey)))
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accessKeyId.trim(), secretAccessKey.trim())))
                 .region(Region.of(region != null && !region.isBlank() ? region.trim() : "auto"))
                 .serviceConfiguration(S3Configuration.builder()
                         .pathStyleAccessEnabled(pathStyleAccess)
                         .build());
 
-        if (endpoint != null && !endpoint.isBlank()) {
-            builder.endpointOverride(URI.create(endpoint.trim()));
+        if (validatedEndpoint != null) {
+            builder.endpointOverride(validatedEndpoint);
         }
 
         this.s3Client = builder.build();
-        this.bucketName = bucketName.trim();
+        this.bucketName = trimmedBucket;
         this.keyPrefix = sanitizeSubPath(keyPrefix);
         log.info("[Storage-S3] Persistent S3-compatible storage initialized (bucket='{}', prefix='{}', endpointConfigured={})",
-                this.bucketName, this.keyPrefix, endpoint != null && !endpoint.isBlank());
+                this.bucketName, this.keyPrefix, validatedEndpoint != null);
+    }
+
+    static URI validateAndNormalizeEndpoint(String rawEndpoint, String bucketName) {
+        if (rawEndpoint == null || rawEndpoint.isBlank()) {
+            throw new IllegalStateException("STORAGE_S3_ENDPOINT no puede estar vacío.");
+        }
+        if (containsControlCharsOrWhitespace(rawEndpoint)) {
+            throw new IllegalStateException("STORAGE_S3_ENDPOINT contiene espacios o caracteres de control inválidos.");
+        }
+        String trimmed = rawEndpoint.trim();
+        URI uri;
+        try {
+            uri = URI.create(trimmed);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("STORAGE_S3_ENDPOINT no es una URI válida (use formato https://<host>).");
+        }
+        String scheme = uri.getScheme();
+        if (scheme == null || !(scheme.equalsIgnoreCase("https") || scheme.equalsIgnoreCase("http"))) {
+            throw new IllegalStateException("STORAGE_S3_ENDPOINT debe utilizar esquema https:// (o http:// únicamente en laboratorio local).");
+        }
+        String host = uri.getHost();
+        if (host == null || host.isBlank()) {
+            throw new IllegalStateException("STORAGE_S3_ENDPOINT incompleto: falta el nombre de host válido.");
+        }
+        if (uri.getRawQuery() != null || uri.getRawFragment() != null) {
+            throw new IllegalStateException("STORAGE_S3_ENDPOINT no debe incluir parámetros query (?) ni fragmentos (#).");
+        }
+
+        String rawPath = uri.getRawPath();
+        String normalizedPath = rawPath != null ? rawPath.replaceAll("/+$", "") : "";
+        String lowerHost = host.toLowerCase();
+
+        // Cloudflare R2 requiere exclusivamente el endpoint de cuenta (https://<ACCOUNT_ID>.r2.cloudflarestorage.com) sin nombre de bucket en el path.
+        if (lowerHost.endsWith(".r2.cloudflarestorage.com") && !normalizedPath.isEmpty()) {
+            throw new IllegalStateException(
+                    "STORAGE_S3_ENDPOINT incompatible con Cloudflare R2: utilice únicamente el endpoint base de cuenta sin incluir el nombre del bucket ni rutas adicionales en la URL.");
+        }
+        if (bucketName != null && !bucketName.isBlank()
+                && (normalizedPath.equalsIgnoreCase("/" + bucketName.trim())
+                || normalizedPath.toLowerCase().endsWith("/" + bucketName.trim().toLowerCase()))) {
+            throw new IllegalStateException(
+                    "STORAGE_S3_ENDPOINT no debe incluir el nombre del bucket en la ruta; el bucket se configura únicamente en STORAGE_S3_BUCKET.");
+        }
+
+        try {
+            return new URI(scheme.toLowerCase(), null, host, uri.getPort(), normalizedPath.isEmpty() ? null : normalizedPath, null, null);
+        } catch (Exception e) {
+            throw new IllegalStateException("No se pudo normalizar STORAGE_S3_ENDPOINT.");
+        }
+    }
+
+    private static boolean containsControlCharsOrWhitespace(String value) {
+        if (value == null) return false;
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (Character.isWhitespace(ch) || Character.isISOControl(ch)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     S3CompatibleFileStorageService(S3Client s3Client, String bucketName, String keyPrefix) {
@@ -201,6 +270,9 @@ public class S3CompatibleFileStorageService implements FileStorageService {
         } catch (SdkClientException e) {
             log.error("[Storage-S3] Fallo de conectividad/timeout leyendo objeto '{}': {}", objectKey, e.getMessage(), e);
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "El almacenamiento persistente de archivos no está disponible temporalmente.");
+        } catch (SdkException e) {
+            log.error("[Storage-S3] Error SDK leyendo objeto '{}': {}", objectKey, e.getMessage(), e);
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "El almacenamiento persistente de archivos no está disponible temporalmente.");
         }
     }
 
@@ -279,6 +351,10 @@ public class S3CompatibleFileStorageService implements FileStorageService {
             log.info("[Storage-S3] Stored object '{}' ({} bytes, sha256={})", objectKey, content.length, sha256);
         } catch (S3Exception | SdkClientException e) {
             log.error("[Storage-S3] Failed to upload object '{}': {}", objectKey, e.getMessage(), e);
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "No se pudo almacenar el archivo en el servicio de almacenamiento persistente.");
+        } catch (SdkException e) {
+            log.error("[Storage-S3] SDK error uploading object '{}': {}", objectKey, e.getMessage(), e);
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "No se pudo almacenar el archivo en el servicio de almacenamiento persistente.");
         }

@@ -76,7 +76,15 @@ public class DocumentController {
                 .contentType(mediaType)
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + safeFileName + "\"")
                 .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+                .header("X-Document-Availability", "AVAILABLE")
+                .header("X-Document-Integrity", download.integrityStatus())
                 .body(download.resource());
+    }
+
+    @GetMapping("/{documentId}/verify")
+    @PreAuthorize("hasAuthority('LOTS_VIEW') or hasAnyRole('PRODUCCION', 'QA', 'LOGISTICA', 'GERENCIA', 'ADMINISTRADOR', 'SUPERADMIN')")
+    public ResponseEntity<DocumentService.DocumentVerificationResult> verifyDocument(@PathVariable Long documentId) {
+        return ResponseEntity.ok(documentService.verifyDocument(documentId));
     }
 
     @GetMapping("/download/{fileName:.+}")

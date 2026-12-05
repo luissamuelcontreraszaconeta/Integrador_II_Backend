@@ -458,4 +458,67 @@ class UatRc3ClosureServiceTest {
         Lot unchanged = lotRepository.findById(lotId).orElseThrow();
         assertEquals(LotStatus.REJECTED.name(), unchanged.getEstado());
     }
+
+    // -------------------------------------------------------------------------
+    // OBS-RC3-01: Disponibilidad e integridad real de documentos (sin falsos verdes)
+    // -------------------------------------------------------------------------
+    @Test
+    void testObsRc301_DocumentAvailabilityAndIntegrityStates_DistinguishesUncheckedAvailableUnavailableAndCompromised() {
+        LotDTO created = lotService.createLot(
+                buildSampleCreateRequest("EXP-UAT-OBS01-" + uniqueSuffix),
+                "prod_uat@exportrace.pe"
+        );
+        Long lotId = Long.valueOf(created.getId());
+        byte[] pdfBytes = "%PDF-1.4\n%ExporTrace OBS-RC3-01\n%%EOF".getBytes(StandardCharsets.UTF_8);
+
+        // 1. Documento real recién cargado -> en listado viene UNCHECKED (sin consultas masivas), al verificar -> AVAILABLE + VERIFIED
+        MockMultipartFile realPdf = new MockMultipartFile("file", "real_obs01.pdf", "application/pdf", pdfBytes);
+        LotDocumentDTO uploaded = documentService.uploadDocumentFile(lotId, realPdf, "DECLARACION_JURADA", "prod_uat@exportrace.pe", "PRODUCCION");
+        assertEquals("UNCHECKED", uploaded.getAvailabilityStatus());
+        assertEquals("UNCHECKED", uploaded.getIntegrityStatus());
+
+        DocumentService.DocumentVerificationResult verified = documentService.verifyDocument(Long.valueOf(uploaded.getId()));
+        assertEquals("AVAILABLE", verified.availabilityStatus());
+        assertEquals("VERIFIED", verified.integrityStatus());
+
+        // 2. Documento con hash alterado en BD -> AVAILABLE + COMPROMISED, y descarga bloqueada con 409
+        Document realEntity = documentRepository.findById(Long.valueOf(uploaded.getId())).orElseThrow();
+        realEntity.setSha256("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+        documentRepository.saveAndFlush(realEntity);
+
+        DocumentService.DocumentVerificationResult compromised = documentService.verifyDocument(realEntity.getId());
+        assertEquals("AVAILABLE", compromised.availabilityStatus());
+        assertEquals("COMPROMISED", compromised.integrityStatus());
+
+        ResponseStatusException tamperEx = assertThrows(ResponseStatusException.class,
+                () -> documentService.downloadDocumentById(realEntity.getId()));
+        assertEquals(HttpStatus.CONFLICT, tamperEx.getStatusCode());
+
+        // 3. Documento histórico con file_path apuntando a un archivo inexistente -> en DTO es UNCHECKED, al verificar -> UNAVAILABLE + UNAVAILABLE
+        Lot lot = lotRepository.findById(lotId).orElseThrow();
+        Document missingFileDoc = new Document("legacy_missing_local.pdf", "HOJA_PROCESO", "/api/documents/download/missing.pdf", "legacy@exportrace.pe", lot);
+        missingFileDoc.setFilePath("documents/lot_" + lotId + "/does_not_exist.pdf");
+        missingFileDoc.setFileSize(12345L);
+        missingFileDoc.setSha256("0000000000000000000000000000000000000000000000000000000000000000");
+        missingFileDoc = documentRepository.saveAndFlush(missingFileDoc);
+
+        LotDocumentDTO missingDto = new LotDocumentDTO(missingFileDoc);
+        assertEquals("UNCHECKED", missingDto.getAvailabilityStatus());
+        assertEquals("UNCHECKED", missingDto.getIntegrityStatus());
+
+        DocumentService.DocumentVerificationResult missingRes = documentService.verifyDocument(missingFileDoc.getId());
+        assertEquals("UNAVAILABLE", missingRes.availabilityStatus());
+        assertEquals("UNAVAILABLE", missingRes.integrityStatus());
+
+        // 4. Documento sintético sin file_path -> inmediatamente UNAVAILABLE + UNAVAILABLE
+        Document syntheticDoc = new Document("legacy_synth.pdf", "TICKET_PESAJE", "/documents/synth.pdf", "legacy@exportrace.pe", lot);
+        syntheticDoc.setFilePath(null);
+        syntheticDoc.setFileSize(0L);
+        syntheticDoc = documentRepository.saveAndFlush(syntheticDoc);
+
+        LotDocumentDTO synthDto = new LotDocumentDTO(syntheticDoc);
+        assertEquals("UNAVAILABLE", synthDto.getAvailabilityStatus());
+        assertEquals("UNAVAILABLE", synthDto.getIntegrityStatus());
+        assertFalse(synthDto.isHasPhysicalFile());
+    }
 }

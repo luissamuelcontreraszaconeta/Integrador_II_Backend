@@ -100,4 +100,42 @@ class S3CompatibleFileStorageServiceTest {
 
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, ex.getStatusCode());
     }
+
+    // -------------------------------------------------------------------------
+    // OBS-RC3-03: Validación preventiva del endpoint S3 / Cloudflare R2
+    // -------------------------------------------------------------------------
+    @Test
+    void testValidateEndpoint_AcceptsCloudflareAccountAndLabEndpoints() {
+        var r2 = S3CompatibleFileStorageService.validateAndNormalizeEndpoint(
+                "https://sampleaccount123.r2.cloudflarestorage.com/", "exportrace-test-files");
+        assertEquals("https://sampleaccount123.r2.cloudflarestorage.com", r2.toString());
+
+        var labOutage = S3CompatibleFileStorageService.validateAndNormalizeEndpoint(
+                "https://127.0.0.1:19999", "exportrace-test-files");
+        assertEquals("https://127.0.0.1:19999", labOutage.toString());
+
+        var minio = S3CompatibleFileStorageService.validateAndNormalizeEndpoint(
+                "http://localhost:9000", "exportrace-test-files");
+        assertEquals("http://localhost:9000", minio.toString());
+    }
+
+    @Test
+    void testValidateEndpoint_RejectsBucketInR2PathAndMalformedUrisWithoutLeakingSecrets() {
+        IllegalStateException r2WithBucket = assertThrows(IllegalStateException.class, () ->
+                S3CompatibleFileStorageService.validateAndNormalizeEndpoint(
+                        "https://secretacct999.r2.cloudflarestorage.com/exportrace-test-files", "exportrace-test-files"));
+        assertTrue(r2WithBucket.getMessage().contains("Cloudflare R2"));
+        assertFalse(r2WithBucket.getMessage().contains("secretacct999"), "No debe exponer el Account ID en el mensaje");
+
+        assertThrows(IllegalStateException.class, () ->
+                S3CompatibleFileStorageService.validateAndNormalizeEndpoint("https://", "exportrace-test-files"));
+        assertThrows(IllegalStateException.class, () ->
+                S3CompatibleFileStorageService.validateAndNormalizeEndpoint("ftp://example.com", "exportrace-test-files"));
+        assertThrows(IllegalStateException.class, () ->
+                S3CompatibleFileStorageService.validateAndNormalizeEndpoint("https://example.com/exportrace-test-files", "exportrace-test-files"));
+        assertThrows(IllegalStateException.class, () ->
+                S3CompatibleFileStorageService.validateAndNormalizeEndpoint("https://example.com?foo=bar", "exportrace-test-files"));
+        assertThrows(IllegalStateException.class, () ->
+                S3CompatibleFileStorageService.validateAndNormalizeEndpoint("https://example.com\n", "exportrace-test-files"));
+    }
 }

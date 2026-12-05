@@ -17,6 +17,8 @@ public class LotDocumentDTO {
     private Boolean active = true;
     private String mimeType;
     private boolean hasPhysicalFile;
+    private String availabilityStatus; // AVAILABLE | UNAVAILABLE | UNCHECKED | STORAGE_UNAVAILABLE
+    private String integrityStatus;    // VERIFIED | UNCHECKED | COMPROMISED | UNAVAILABLE | STORAGE_UNAVAILABLE
 
     public LotDocumentDTO() {}
 
@@ -32,7 +34,13 @@ public class LotDocumentDTO {
             this.sha256 = doc.getSha256();
             this.active = doc.getActive() != null ? doc.getActive() : true;
             this.mimeType = doc.getMimeType();
-            this.hasPhysicalFile = doc.getFilePath() != null && !doc.getFilePath().trim().isEmpty();
+            boolean hasPath = doc.getFilePath() != null && !doc.getFilePath().trim().isEmpty();
+            boolean hasSize = doc.getFileSize() != null && doc.getFileSize() > 0;
+            this.hasPhysicalFile = hasPath && hasSize;
+            this.availabilityStatus = this.hasPhysicalFile ? "UNCHECKED" : "UNAVAILABLE";
+            this.integrityStatus = !this.hasPhysicalFile
+                    ? "UNAVAILABLE"
+                    : (this.sha256 != null && !this.sha256.trim().isEmpty() ? "UNCHECKED" : "UNAVAILABLE");
             this.downloadUrl = (doc.getId() != null && this.hasPhysicalFile)
                     ? "/api/documents/" + doc.getId() + "/download"
                     : null;
@@ -92,4 +100,10 @@ public class LotDocumentDTO {
 
     public boolean isHasPhysicalFile() { return hasPhysicalFile; }
     public void setHasPhysicalFile(boolean hasPhysicalFile) { this.hasPhysicalFile = hasPhysicalFile; }
+
+    public String getAvailabilityStatus() { return availabilityStatus; }
+    public void setAvailabilityStatus(String availabilityStatus) { this.availabilityStatus = availabilityStatus; }
+
+    public String getIntegrityStatus() { return integrityStatus; }
+    public void setIntegrityStatus(String integrityStatus) { this.integrityStatus = integrityStatus; }
 }
