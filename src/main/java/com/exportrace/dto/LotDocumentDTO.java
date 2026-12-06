@@ -9,12 +9,16 @@ public class LotDocumentDTO {
     private String uploadedAt;
     private String uploadedBy;
     private String fileUrl;
+    private String downloadUrl;
     private String size;
     private boolean required;
     private Integer version = 1;
     private String sha256;
     private Boolean active = true;
     private String mimeType;
+    private boolean hasPhysicalFile;
+    private String availabilityStatus; // AVAILABLE | UNAVAILABLE | UNCHECKED | STORAGE_UNAVAILABLE
+    private String integrityStatus;    // VERIFIED | UNCHECKED | COMPROMISED | UNAVAILABLE | STORAGE_UNAVAILABLE
 
     public LotDocumentDTO() {}
 
@@ -30,12 +34,27 @@ public class LotDocumentDTO {
             this.sha256 = doc.getSha256();
             this.active = doc.getActive() != null ? doc.getActive() : true;
             this.mimeType = doc.getMimeType();
+            boolean hasPath = doc.getFilePath() != null && !doc.getFilePath().trim().isEmpty();
+            boolean hasSize = doc.getFileSize() != null && doc.getFileSize() > 0;
+            this.hasPhysicalFile = hasPath && hasSize;
+            this.availabilityStatus = this.hasPhysicalFile ? "UNCHECKED" : "UNAVAILABLE";
+            this.integrityStatus = !this.hasPhysicalFile
+                    ? "UNAVAILABLE"
+                    : (this.sha256 != null && !this.sha256.trim().isEmpty() ? "UNCHECKED" : "UNAVAILABLE");
+            this.downloadUrl = (doc.getId() != null && this.hasPhysicalFile)
+                    ? "/api/documents/" + doc.getId() + "/download"
+                    : null;
             if (doc.getFileSize() != null && doc.getFileSize() > 0) {
-                this.size = String.format("%.2f MB", doc.getFileSize() / (1024.0 * 1024.0));
+                if (doc.getFileSize() < 1024 * 1024) {
+                    this.size = String.format("%.1f KB", doc.getFileSize() / 1024.0);
+                } else {
+                    this.size = String.format("%.2f MB", doc.getFileSize() / (1024.0 * 1024.0));
+                }
             } else {
-                this.size = "2.4 MB";
+                this.size = "Sin archivo";
             }
-            this.required = true;
+            this.required = "DECLARACION_JURADA".equalsIgnoreCase(doc.getTipo())
+                    || "TICKET_PESAJE".equalsIgnoreCase(doc.getTipo());
         }
     }
 
@@ -58,6 +77,9 @@ public class LotDocumentDTO {
     public String getFileUrl() { return fileUrl; }
     public void setFileUrl(String fileUrl) { this.fileUrl = fileUrl; }
 
+    public String getDownloadUrl() { return downloadUrl; }
+    public void setDownloadUrl(String downloadUrl) { this.downloadUrl = downloadUrl; }
+
     public String getSize() { return size; }
     public void setSize(String size) { this.size = size; }
 
@@ -75,4 +97,13 @@ public class LotDocumentDTO {
 
     public String getMimeType() { return mimeType; }
     public void setMimeType(String mimeType) { this.mimeType = mimeType; }
+
+    public boolean isHasPhysicalFile() { return hasPhysicalFile; }
+    public void setHasPhysicalFile(boolean hasPhysicalFile) { this.hasPhysicalFile = hasPhysicalFile; }
+
+    public String getAvailabilityStatus() { return availabilityStatus; }
+    public void setAvailabilityStatus(String availabilityStatus) { this.availabilityStatus = availabilityStatus; }
+
+    public String getIntegrityStatus() { return integrityStatus; }
+    public void setIntegrityStatus(String integrityStatus) { this.integrityStatus = integrityStatus; }
 }

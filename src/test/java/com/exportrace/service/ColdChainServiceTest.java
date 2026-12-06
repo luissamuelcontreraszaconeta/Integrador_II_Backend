@@ -11,9 +11,11 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpStatus;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -44,6 +46,9 @@ public class ColdChainServiceTest {
 
     @Autowired
     private DocumentRepository documentRepository;
+
+    @Autowired
+    private DocumentService documentService;
 
     @Autowired
     private LotStateMachineService stateMachineService;
@@ -104,8 +109,22 @@ public class ColdChainServiceTest {
     }
 
     private void addConformingDoc(Lot lot) {
-        Document doc = new Document("DJ_Test.pdf", "DECLARACION_JURADA", "https://render.com/dj.pdf", "Tester", lot);
-        documentRepository.save(doc);
+        byte[] djBytes = "%PDF-1.4\n%DJ ColdChain Test\n%%EOF".getBytes(StandardCharsets.UTF_8);
+        byte[] tpBytes = "%PDF-1.4\n%TP ColdChain Test\n%%EOF".getBytes(StandardCharsets.UTF_8);
+        documentService.uploadDocumentFile(
+                lot.getId(),
+                new MockMultipartFile("file", "DJ_Test.pdf", "application/pdf", djBytes),
+                "DECLARACION_JURADA",
+                "produccion@exportrace.pe",
+                "PRODUCCION"
+        );
+        documentService.uploadDocumentFile(
+                lot.getId(),
+                new MockMultipartFile("file", "Ticket_Pesaje_Test.pdf", "application/pdf", tpBytes),
+                "TICKET_PESAJE",
+                "produccion@exportrace.pe",
+                "PRODUCCION"
+        );
     }
 
     private void addConformingQA(Lot lot) {

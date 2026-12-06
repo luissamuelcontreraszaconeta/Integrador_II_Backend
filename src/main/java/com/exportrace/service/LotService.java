@@ -220,37 +220,8 @@ public class LotService {
         LotHistory history = new LotHistory(savedLot, null, LotStatus.REGISTERED.name(), userName, userRole, "Creación inicial del lote en sistema");
         lotHistoryRepository.save(history);
 
-        // Initial cold chain record
-        ColdChainRecord ccr = new ColdChainRecord();
-        ccr.setLote(savedLot);
-        ccr.setFechaHora(LocalDateTime.now());
-        ccr.setTemperaturaCelsius(req.getTemperaturaInicial() != null ? req.getTemperaturaInicial() : -22.5);
-        ccr.setUbicacionCamara("Cámara de Congelamiento #01");
-        ccr.setResponsableNombre(userName);
-        ccr.setEstadoMedicion("NORMAL");
-        ccr.setObservaciones("Lectura inicial de temperatura al registrar el lote");
-        coldChainRepository.save(ccr);
-
-        // Initial mandatory production documents so newly created lots share the same baseline structure as DataInitializer lots
-        if (documentRepository.findByLoteId(savedLot.getId()).isEmpty()) {
-            Document docDj = new Document(
-                    "Declaracion_Jurada_Origen_" + savedLot.getCodigo() + ".pdf",
-                    "DECLARACION_JURADA",
-                    "/documents/DJ_" + savedLot.getCodigo() + ".pdf",
-                    userName,
-                    savedLot
-            );
-            documentRepository.save(docDj);
-
-            Document docPesaje = new Document(
-                    "Ticket_Pesaje_" + savedLot.getCodigo() + ".pdf",
-                    "TICKET_PESAJE",
-                    "/documents/PESAJE_" + savedLot.getCodigo() + ".pdf",
-                    userName,
-                    savedLot
-            );
-            documentRepository.save(docPesaje);
-        }
+        // BR-UAT-02 & BR-UAT-03: No generar lecturas térmicas ni documentos ficticios al crear el lote.
+        // Las lecturas de cadena de frío y los documentos PDF obligatorios deben registrarse explícitamente.
 
         auditService.logAction(
                 user != null ? user.getId() : null,
@@ -298,11 +269,17 @@ public class LotService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "El lote fue modificado por otro usuario. Actualice la información antes de volver a guardar.");
         }
 
-        // Caso 16 / Immutability Check: No se puede editar lote certificado o despachado
+        // Caso 16 / BR-UAT-01: No se puede editar lote certificado, despachado, anulado ni rechazado
         LotStatus currentStatus = LotStatus.fromString(lot.getEstado());
-        if (currentStatus == LotStatus.CERTIFIED || currentStatus == LotStatus.READY_FOR_DISPATCH || currentStatus == LotStatus.DISPATCHED) {
+        if (currentStatus == LotStatus.CERTIFIED
+                || currentStatus == LotStatus.READY_FOR_DISPATCH
+                || currentStatus == LotStatus.DISPATCHED) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "BLOQUEO P0: No se pueden modificar los datos de producción de un lote que ya ha sido certificado o despachado (" + currentStatus.getEtiqueta() + ").");
+        }
+        if (currentStatus == LotStatus.CANCELLED || currentStatus == LotStatus.REJECTED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "BLOQUEO P0: No se pueden modificar los datos de producción de un lote en estado " + currentStatus.getEtiqueta() + ".");
         }
 
         if (req.getPesoNetoKg() != null) {
@@ -338,11 +315,18 @@ public class LotService {
         if (req.getInspeccionadoPor() != null) {
             lot.setInspeccionadoPor(req.getInspeccionadoPor());
         }
+        if (req.getFechaProduccion() != null && !req.getFechaProduccion().trim().isEmpty()) {
+            try {
+                lot.setFechaProduccion(LocalDate.parse(req.getFechaProduccion().trim()));
+            } catch (Exception e) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Formato de fecha de producción inválido (esperado YYYY-MM-DD).");
+            }
+        }
         lot.setFechaActualizacion(LocalDateTime.now());
 
         Lot saved;
         try {
-            saved = lotRepository.save(lot);
+            saved = lotRepository.saveAndFlush(lot);
         } catch (org.springframework.orm.ObjectOptimisticLockingFailureException oolfe) {
             auditService.logAction(
                     null,
@@ -378,6 +362,81 @@ public class LotService {
         );
 
         return toFullDTO(saved);
+    }
+
+    @Transactional
+    public LotDTO cancelLot(Long id, CancelLotRequest req, String userEmail) {
+        Lot lot = lotRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Lote no encontrado con ID: " + id));
+
+        String reason = req != null && req.getReason() != null ? req.getReason().trim() : "";
+        if (reason.length() < 15) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "El motivo de anulación es obligatorio y debe contener al menos 15 caracteres.");
+        }
+
+        if (req.getVersion() != null && lot.getVersion() != null && !req.getVersion().equals(lot.getVersion())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "El lote fue modificado por otro usuario. Actualice la información antes de anular.");
+        }
+
+        User user = userEmail != null ? userRepository.findByEmail(userEmail).orElse(null) : null;
+        String userName = user != null && user.getNombre() != null ? user.getNombre() : (userEmail != null ? userEmail : "sistema@exportrace.pe");
+        String userRole = user != null && user.getRole() != null && user.getRole().getNombre() != null
+                ? user.getRole().getNombre().toUpperCase()
+                : "PRODUCCION";
+
+        if ("QA".equals(userRole) || "LOGISTICA".equals(userRole) || "GERENCIA".equals(userRole)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Acceso denegado: el rol " + userRole + " no está autorizado para anular lotes.");
+        }
+
+        LotStatus currentStatus = LotStatus.fromString(lot.getEstado());
+        if (currentStatus == LotStatus.CANCELLED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "El lote " + lot.getCodigo() + " ya se encuentra ANULADO.");
+        }
+        if (currentStatus == LotStatus.REJECTED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "BLOQUEO P0: No se puede anular el lote " + lot.getCodigo() + " porque se encuentra RECHAZADO (estado terminal definitivo).");
+        }
+        if (currentStatus == LotStatus.IN_CERTIFICATION
+                || currentStatus == LotStatus.CERTIFIED
+                || currentStatus == LotStatus.READY_FOR_DISPATCH
+                || currentStatus == LotStatus.DISPATCHED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "BLOQUEO P0: No se puede anular un lote en proceso avanzado de certificación o despacho (" + currentStatus.getEtiqueta() + ").");
+        }
+        if (certificationRepository.findByLoteId(lot.getId()).isPresent()
+                || dispatchRepository.findByLoteId(lot.getId()).isPresent()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "BLOQUEO P0: No se puede anular el lote " + lot.getCodigo() + " porque ya posee trámite de certificación SANIPES o despacho registrado.");
+        }
+        if ("PRODUCCION".equals(userRole) && currentStatus != LotStatus.REGISTERED) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "El rol PRODUCCION solo puede anular lotes en estado Registrado. Para lotes en estado "
+                            + currentStatus.getEtiqueta() + " solicite anulación a ADMINISTRADOR.");
+        }
+
+        String previousStatus = lot.getEstado();
+        Lot cancelledLot = stateMachineService.transition(lot, LotStatus.CANCELLED, userName, userRole, "Anulación lógica: " + reason);
+
+        auditService.logAction(
+                user != null ? user.getId() : null,
+                userEmail != null ? userEmail : "sistema@exportrace.pe",
+                userRole,
+                "LOT_CANCELLED",
+                "LOTES",
+                "Lot",
+                String.valueOf(cancelledLot.getId()),
+                "Lote " + cancelledLot.getCodigo() + " anulado lógicamente. Motivo: " + reason,
+                "estado: " + previousStatus,
+                "estado: CANCELLED",
+                "EXITOSO",
+                null
+        );
+
+        return toFullDTO(cancelledLot);
     }
 
     @Transactional
@@ -437,17 +496,20 @@ public class LotService {
         }
 
         // Compute Validation & Timeline from current relational state
+        List<Document> activeDocs = docList.stream()
+                .filter(d -> !Boolean.FALSE.equals(d.getActive()))
+                .toList();
         boolean hasProd = dto.getProduction() != null && dto.getProduction().getQuantity() != null && dto.getProduction().getQuantity() > 0;
         boolean hasQaConforme = dto.getQa() != null && "CONFORME".equalsIgnoreCase(dto.getQa().getOrganolepticResult());
         boolean hasColdOk = !ccrList.isEmpty() && ccrList.stream().noneMatch(c -> "CRITICAL".equalsIgnoreCase(c.getEstadoMedicion()));
-        boolean hasDocs = !docList.isEmpty();
+        boolean hasDocs = !activeDocs.isEmpty();
         boolean isAllPass = hasProd && hasQaConforme && hasColdOk && hasDocs;
 
         java.util.List<java.util.Map<String, Object>> valItems = java.util.List.of(
                 java.util.Map.of("key", "prod", "label", "Información de producción completa", "status", hasProd ? "PASS" : "FAIL"),
                 java.util.Map.of("key", "qa", "label", "Control de calidad QA registrado y conforme", "status", hasQaConforme ? "PASS" : (dto.getQa() != null ? "FAIL" : "PENDING")),
                 java.util.Map.of("key", "cold", "label", "Cadena de frío con lecturas normales (< -18°C)", "status", hasColdOk ? "PASS" : (ccrList.isEmpty() ? "PENDING" : "FAIL")),
-                java.util.Map.of("key", "docs", "label", "Documentación obligatoria adjunta (Declaración Jurada, Pesaje)", "status", hasDocs ? "PASS" : "FAIL")
+                java.util.Map.of("key", "docs", "label", "Documentación obligatoria adjunta (Declaración Jurada, Pesaje)", "status", hasDocs ? "PASS" : "PENDING")
         );
         java.util.Map<String, Object> validationMap = new java.util.LinkedHashMap<>();
         validationMap.put("isValidated", isAllPass);

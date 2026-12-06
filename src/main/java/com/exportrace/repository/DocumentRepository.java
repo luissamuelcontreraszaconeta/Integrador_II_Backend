@@ -14,4 +14,5 @@ public interface DocumentRepository extends JpaRepository<Document, Long> {
     List<Document> findByLoteIdAndActiveTrue(Long loteId);
     List<Document> findByLoteIdAndTipoOrderByVersionDesc(Long loteId, String tipo);
     Optional<Document> findByLoteIdAndTipoAndVersion(Long loteId, String tipo, Integer version);
+    Optional<Document> findFirstByUrlEndingWithOrderByFechaSubidaDesc(String urlSuffix);
 }

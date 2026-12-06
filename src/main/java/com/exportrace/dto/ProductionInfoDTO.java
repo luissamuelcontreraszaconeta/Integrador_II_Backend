@@ -2,11 +2,15 @@ package com.exportrace.dto;
 
 import com.exportrace.entity.Lot;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+
 public class ProductionInfoDTO {
     private String productName;
     private String productType;
     private String scientificName;
     private Double quantity;
+    private Double netWeightKg;
     private String unit;
     private String registrationDate;
     private String supplier;
@@ -26,8 +30,12 @@ public class ProductionInfoDTO {
             this.productType = lot.getProducto().getCodigo();
             this.scientificName = lot.getProducto().getNombreCientifico();
         }
-        this.quantity = lot.getCantidadEmpaques() != null ? lot.getCantidadEmpaques().doubleValue() : (lot.getPesoNetoKg() != null ? lot.getPesoNetoKg() / 1000.0 : 0.0);
-        this.unit = lot.getTipoEmpaque() != null ? lot.getTipoEmpaque() : "TN";
+        String resolvedUnit = (lot.getTipoEmpaque() != null && !lot.getTipoEmpaque().trim().isEmpty())
+                ? lot.getTipoEmpaque().trim()
+                : "TN";
+        this.unit = resolvedUnit;
+        this.netWeightKg = lot.getPesoNetoKg();
+        this.quantity = resolveDisplayQuantity(lot, resolvedUnit);
         this.registrationDate = lot.getFechaProduccion() != null ? lot.getFechaProduccion().toString() : "";
         this.supplier = lot.getProveedor() != null ? lot.getProveedor() : "Asociación Pesquera Artesanal Paita Norte";
         this.vesselName = lot.getEmbarcacion() != null ? lot.getEmbarcacion() : "E/P Don Luis II (CO-18492-PM)";
@@ -37,6 +45,32 @@ public class ProductionInfoDTO {
         this.productionLine = lot.getLineaProcesamiento() != null ? lot.getLineaProcesamiento() : "Línea 01";
         this.shiftSupervisor = lot.getInspeccionadoPor() != null ? lot.getInspeccionadoPor() : "Supervisor de Planta";
         this.notes = lot.getObservaciones();
+    }
+
+    private static Double resolveDisplayQuantity(Lot lot, String unit) {
+        // Canonical storage is pesoNetoKg; derive TN/KG without integer rounding loss
+        if ("TN".equalsIgnoreCase(unit)) {
+            if (lot.getPesoNetoKg() != null) {
+                return BigDecimal.valueOf(lot.getPesoNetoKg())
+                        .divide(BigDecimal.valueOf(1000), 6, RoundingMode.HALF_UP)
+                        .stripTrailingZeros()
+                        .doubleValue();
+            }
+            return lot.getCantidadEmpaques() != null ? lot.getCantidadEmpaques().doubleValue() : 0.0;
+        }
+        if ("KG".equalsIgnoreCase(unit)) {
+            if (lot.getPesoNetoKg() != null) {
+                return BigDecimal.valueOf(lot.getPesoNetoKg())
+                        .stripTrailingZeros()
+                        .doubleValue();
+            }
+            return lot.getCantidadEmpaques() != null ? lot.getCantidadEmpaques().doubleValue() : 0.0;
+        }
+        // Packaging-based units (CAJAS, PALLETS, Cajas Master, etc.) preserve cantidadEmpaques
+        if (lot.getCantidadEmpaques() != null) {
+            return lot.getCantidadEmpaques().doubleValue();
+        }
+        return lot.getPesoNetoKg() != null ? lot.getPesoNetoKg() : 0.0;
     }
 
     // Getters and Setters
@@ -51,6 +85,9 @@ public class ProductionInfoDTO {
 
     public Double getQuantity() { return quantity; }
     public void setQuantity(Double quantity) { this.quantity = quantity; }
+
+    public Double getNetWeightKg() { return netWeightKg; }
+    public void setNetWeightKg(Double netWeightKg) { this.netWeightKg = netWeightKg; }
 
     public String getUnit() { return unit; }
     public void setUnit(String unit) { this.unit = unit; }

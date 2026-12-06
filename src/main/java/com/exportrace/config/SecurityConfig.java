@@ -77,9 +77,9 @@ public class SecurityConfig {
 
         config.setAllowedOrigins(origins);
         config.setAllowedOriginPatterns(List.of("http://localhost:*", "http://127.0.0.1:*", "https://*.onrender.com", "https://*.vercel.app"));
-        config.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "X-Requested-With", "Origin", "Access-Control-Request-Method", "Access-Control-Request-Headers"));
+        config.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "X-Requested-With", "Origin", "Access-Control-Request-Method", "Access-Control-Request-Headers", "X-Idempotency-Key", "X-Correlation-Id"));
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"));
-        config.setExposedHeaders(List.of("Authorization", "Content-Type", "Access-Control-Allow-Origin", "Access-Control-Allow-Credentials"));
+        config.setExposedHeaders(List.of("Authorization", "Content-Type", "Content-Disposition", "X-Correlation-Id", "X-Request-Id", "X-Document-Availability", "X-Document-Integrity", "Access-Control-Allow-Origin", "Access-Control-Allow-Credentials"));
         config.setMaxAge(3600L);
 
         source.registerCorsConfiguration("/**", config);

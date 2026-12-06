@@ -35,6 +35,9 @@ public class LotStateMachineService {
     private DocumentRepository documentRepository;
 
     @Autowired
+    private DocumentService documentService;
+
+    @Autowired
     private NotificationService notificationService;
 
     @Autowired
@@ -62,9 +65,9 @@ public class LotStateMachineService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "BLOQUEO P0: El lote " + lot.getCodigo() + " se encuentra ANULADO y no admite transiciones.");
         }
-        if (currentStatus == LotStatus.REJECTED && targetStatus != LotStatus.CANCELLED) {
+        if (currentStatus == LotStatus.REJECTED) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "BLOQUEO P0: El lote " + lot.getCodigo() + " fue RECHAZADO por no conformidad técnica.");
+                    "BLOQUEO P0: El lote " + lot.getCodigo() + " fue RECHAZADO por no conformidad técnica definitiva y no admite transiciones ni anulación.");
         }
 
         switch (targetStatus) {
@@ -206,25 +209,24 @@ public class LotStateMachineService {
                     "BLOQUEO P0: No se puede iniciar certificación porque existe una desviación crítica de temperatura en cadena de frío.");
         }
 
-        // Caso 6: Documentación obligatoria incompleta
-        List<Document> docs = documentRepository.findByLoteId(lot.getId());
-        if (docs.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-                    "BLOQUEO P0: No se puede iniciar certificación porque la documentación obligatoria del expediente digital está incompleta.");
-        }
+        // Caso 6 / OBS-RC3-02 (Opción A): Exigir DECLARACION_JURADA y TICKET_PESAJE activos, disponibles e íntegros (SHA-256)
+        documentService.validateRequiredCertificationDocuments(lot);
     }
 
     public void validateCanStartCertification(Lot lot) {
         LotStatus current = LotStatus.fromString(lot.getEstado());
-        if (current == LotStatus.REGISTERED || current == LotStatus.OBSERVED || current == LotStatus.REJECTED) {
-            validateCanBeReadyForCertification(lot);
-        } else if (current != LotStatus.READY_FOR_CERTIFICATION && current != LotStatus.IN_CERTIFICATION) {
-            validateCanBeReadyForCertification(lot);
+        if (current == LotStatus.CERTIFIED || current == LotStatus.READY_FOR_DISPATCH || current == LotStatus.DISPATCHED) {
+            return;
         }
+        // Revalidación obligatoria al iniciar certificación SANIPES (incluyendo desde READY_FOR_CERTIFICATION)
+        validateCanBeReadyForCertification(lot);
     }
 
     public void validateCanBeCertified(Lot lot) {
-        validateCanStartCertification(lot);
+        LotStatus current = LotStatus.fromString(lot.getEstado());
+        if (current != LotStatus.IN_CERTIFICATION && current != LotStatus.CERTIFIED) {
+            validateCanStartCertification(lot);
+        }
     }
 
     public void validateCanBeReadyForDispatch(Lot lot) {
@@ -285,7 +287,18 @@ public class LotStateMachineService {
     }
 
     private void validateCanCancel(LotStatus current, Lot lot) {
-        if (current == LotStatus.DISPATCHED || current == LotStatus.CERTIFIED || current == LotStatus.IN_CERTIFICATION) {
+        if (current == LotStatus.CANCELLED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "El lote " + lot.getCodigo() + " ya se encuentra ANULADO.");
+        }
+        if (current == LotStatus.REJECTED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "BLOQUEO P0: No se puede anular el lote " + lot.getCodigo() + " porque fue RECHAZADO por no conformidad técnica definitiva.");
+        }
+        if (current == LotStatus.DISPATCHED
+                || current == LotStatus.READY_FOR_DISPATCH
+                || current == LotStatus.CERTIFIED
+                || current == LotStatus.IN_CERTIFICATION) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "BLOQUEO P0: No se puede anular un lote en proceso avanzado de certificación o despacho (" + current.getEtiqueta() + ").");
         }
