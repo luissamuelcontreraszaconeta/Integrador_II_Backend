@@ -12,7 +12,7 @@ Además del núcleo de trazabilidad, el backend incorpora:
 - **Gobierno de Seguridad RBAC y Sesiones**: Autenticación JWT con sesiones auditadas en base de datos, control granular de 6 roles y 23 permisos (`65` asignaciones iniciales), políticas dinámicas de inactividad/duración por rol, revocación inmediata de sesiones ante cambios de privilegios y prevención estricta contra escalamiento de privilegios (`PRIVILEGE_ESCALATION_BLOCKED`).
 - **Mesa de Ayuda ITIL v4 e Integración con Jira Service Management Cloud**: Gestión de incidencias manuales y contextuales (con cálculo determinístico de prioridad `P1`–`P4` y objetivos SLA) y catálogo de 6 solicitudes de servicio (`SR-INF-01` a `SR-INF-04`, `SR-ACC-01`, `SR-ACC-02`) con arquitectura resiliente *Store-and-Forward* y sincronización bidireccional con Jira Service Management.
 - **Persistencia Relacional Multi-Perfil (`mysql`, `postgresql`, `sqlite`) y Almacenamiento Persistente S3/R2**: Con **MySQL 8.0.46 (SmarterASP.NET)** como motor objetivo del despliegue principal (`v1.0.0-rc.3`), adaptador de almacenamiento binario dual (`local` para desarrollo/pruebas y `s3` compatible con **Cloudflare R2** para persistencia real en Render), conservando los perfiles de contingencia **PostgreSQL** y desarrollo local/rollback **SQLite**.
-- **Cierre UAT `v1.0.0-rc.3` (`BR-UAT-01` a `BR-UAT-07`)**: Eliminación de temperaturas y documentos sintéticos al registrar lotes, edición controlada con bloqueo optimista (`@Version`) y precisión decimal en pesos (`kg`/`TN`), anulación lógica auditada (`POST /api/lots/{id}/cancel`, con bloqueo estricto de `REJECTED -> CANCELLED` para todos los roles), descarga binaria segura de PDFs (`GET /api/documents/{id}/download`), saneamiento de respuestas `500`/`503` con `correlationId` e idempotencia concurrente de incidencias (`X-Idempotency-Key`).
+- **Cierre UAT `v1.0.0-rc.3` (`BR-UAT-01` a `BR-UAT-07` + `OBS-RC3-01`..`03`)**: Eliminación de temperaturas y documentos sintéticos al registrar lotes, edición controlada con bloqueo optimista (`@Version`) y precisión decimal en pesos (`kg`/`TN`), anulación lógica auditada (`POST /api/lots/{id}/cancel`, con bloqueo estricto de `REJECTED -> CANCELLED` para todos los roles), descarga binaria segura y verificación real de disponibilidad/integridad SHA-256 (`GET /api/documents/{id}/download` y `GET /api/documents/{id}/verify`), regla documental obligatoria P0 (`OBS-RC3-02` Opción A: exige versiones activas, físicamente disponibles e íntegras de `DECLARACION_JURADA` y `TICKET_PESAJE` tanto al habilitar `READY_FOR_CERTIFICATION` como al solicitar certificación `IN_CERTIFICATION`), validación preventiva de endpoint S3/R2 en arranque (`OBS-RC3-03`), saneamiento de respuestas `500`/`503` con `correlationId` e idempotencia concurrente de incidencias (`X-Idempotency-Key`).
 
 ---
 
@@ -78,7 +78,7 @@ Todas las versiones han sido verificadas directamente contra [`pom.xml`](./pom.x
 | **JJWT (JSON Web Token)** | `io.jsonwebtoken:jjwt-api`, `jjwt-impl`, `jjwt-jackson` | `0.11.5` | Emisión, firma HMAC-SHA256 y validación de tokens de acceso JWT. |
 | **AWS SDK v2 S3 (Cloudflare R2)** | `software.amazon.awssdk:s3` | `2.25.60` | Adaptador `S3CompatibleObjectStorageService` para almacenamiento persistente en Cloudflare R2 / S3 (`STORAGE_PROVIDER=s3`). |
 | **Spring Boot Actuator & Micrometer** | `spring-boot-starter-actuator`, `micrometer-registry-prometheus` | `3.2.5` / `1.12.5` | Health check (`/actuator/health`) y exportación de métricas (`/actuator/prometheus`). |
-| **JUnit 5 & Spring Boot Test** | `spring-boot-starter-test` | `3.2.5` | Suite de `195` pruebas automatizadas (unitarias, MockMvc, concurrencia, S3/R2, cierre UAT RC.3 e integración). |
+| **JUnit 5 & Spring Boot Test** | `spring-boot-starter-test` | `3.2.5` | Suite de `205` pruebas automatizadas (`21` suites: unitarias, MockMvc, concurrencia, S3/R2, regla documental P0 `OBS-RC3-02`, cierre UAT RC.3 e integración). |
 
 ---
 
@@ -557,22 +557,24 @@ La migración remota sobre `db_ad18ce_exportracebd` (`mysql5049.site4now.net:330
 
 ## 18. Pruebas Automatizadas y Comandos para Ejecutarlas
 
-El proyecto cuenta con **195 pruebas automatizadas** distribuidas en **20 suites de prueba** bajo `src/test/java/com/exportrace/`:
+El proyecto cuenta con **205 pruebas automatizadas** distribuidas en **21 suites de prueba** bajo `src/test/java/com/exportrace/`:
 
 ```bash
 # Ejecutar toda la suite de pruebas automatizadas
 mvn -B clean test
 
-# Ejecutar suites focalizadas de cierre UAT RC.3 y almacenamiento S3/R2
-mvn -B test -Dtest=UatRc3ClosureServiceTest,S3CompatibleObjectStorageServiceTest
+# Ejecutar suites focalizadas de cierre UAT RC.3, regla P0 OBS-RC3-02 y almacenamiento S3/R2
+mvn -B test -Dtest=UatRc3ClosureServiceTest,MandatoryDocumentsP0RuleTest,S3CompatibleObjectStorageServiceTest
 
 # Ejecutar pruebas y empaquetar el JAR ejecutable
 mvn -B clean test package
 ```
 
 ### Cobertura de las Suites Principales
+- `MandatoryDocumentsP0RuleTest`: 10 pruebas unitarias/integración de la regla documental obligatoria P0 (`OBS-RC3-02` Opción A): bloqueo `422` sin documentos, solo `DECLARACION_JURADA`, solo `TICKET_PESAJE`, dos documentos del mismo tipo, documento inactivo, archivo físico inexistente/registro ficticio y archivo corrupto (SHA-256 distinto); bloqueo controlado `503` sin marcar archivos perdidos ante indisponibilidad de almacenamiento; habilitación de `READY_FOR_CERTIFICATION` con ambos documentos válidos; y revalidación obligatoria al solicitar certificación (`IN_CERTIFICATION`).
+  - *Nota operativa en QA*: al registrar una inspección con resultado `CONFORME`, `QualityService` invoca la transición a `READY_FOR_CERTIFICATION` dentro de la misma transacción; si falta `DECLARACION_JURADA` o `TICKET_PESAJE` válido, se rechaza con `HTTP 422` indicando exactamente el documento faltante/no verificable (las inspecciones `OBSERVADO` o `NO_CONFORME` continúan registrándose normalmente sin exigir el expediente completo).
 - `UatRc3ClosureServiceTest`: Cierre UAT `v1.0.0-rc.3` (`BR-UAT-01`..`07`): alta limpia sin temperaturas/documentos sintéticos, edición y anulación controlada (`POST /api/lots/{id}/cancel`), bloqueo de `REJECTED -> CANCELLED` para `PRODUCCION`/`ADMINISTRADOR`/`SUPERADMIN`, precisión decimal de pesos (`28.5 TN`, `28.125 TN`, enteros y `KG`), descarga binaria segura de PDFs, saneamiento `500`/`503` con `correlationId` e idempotencia concurrente (`X-Idempotency-Key` con 4 hilos simultáneos).
-- `S3CompatibleObjectStorageServiceTest`: Pruebas unitarias del adaptador S3/Cloudflare R2 (`STORAGE_PROVIDER=s3`), validación de prefijo de claves, `PutObject`/`GetObject`/SHA-256 y fail-closed ante configuración incompleta.
+- `S3CompatibleObjectStorageServiceTest`: Pruebas unitarias del adaptador S3/Cloudflare R2 (`STORAGE_PROVIDER=s3`), validación preventiva de endpoint con bucket embebido (`OBS-RC3-03`), prefijo de claves, `PutObject`/`GetObject`/SHA-256 y fail-closed ante configuración incompleta.
 - `IncidentRbacRegressionIntegrationTest`: 18 escenarios `INC-RBAC-01` a `INC-RBAC-18` (creación de incidencias por los 6 roles), prevención de escalamiento de privilegios `BR-01` (`PRIVILEGE_ESCALATION_BLOCKED`), diferenciación `SESSION_REVOKED` vs `JWT_EXPIRED` y pruebas transaccionales `v2` de los scripts `07`, `08` y `03`.
 - `MysqlMigrationAndConcurrencyIntegrationTest`: Migración SQLite → MySQL 8.0, validación de esquema con `ddl-auto=validate`, 12 hilos de escritura concurrente en InnoDB sin bloqueos y Optimistic Locking (`@Version`).
 - `PostgresqlMigrationAndConcurrencyIntegrationTest`: Validación integral del perfil de contingencia PostgreSQL 16 (`PG-01` a `PG-25`).
@@ -618,7 +620,7 @@ El servicio en Render utiliza el [`Dockerfile`](./Dockerfile) multi-etapa de la 
 | Actividad / Componente | Estado Real Actual | Detalle y Evidencia |
 | :--- | :--- | :--- |
 | **Despliegue base `v1.0.0-rc.2` en Render + MySQL 8.0.46 (SmarterASP.NET)** | **EN OPERACIÓN (`PASS`)** | `23` tablas `InnoDB` (`utf8mb4_unicode_ci`), integración Jira Service Management Cloud, monitoreo Prometheus/Grafana/Alertmanager y respaldos horarios automáticos 3-2-1 validados. |
-| **Cierre funcional UAT `v1.0.0-rc.3` (`BR-UAT-01` a `BR-UAT-07` + precisión de pesos + bloqueo `REJECTED -> CANCELLED`)** | **COMPLETADO EN RAMA LOCAL (`fix/uat-rc3-closure`)** | Validado con suite automatizada Maven (`0` fallos), pruebas frontend Vitest + build + lint (`0` errores) y aceptación visual UAT. Pendiente de autorización explícita para `push`, PR, merge, tag `v1.0.0-rc.3` y despliegue en Render. |
+| **Cierre funcional UAT `v1.0.0-rc.3` (`BR-UAT-01`..`07`, pesos, `REJECTED -> CANCELLED`, `OBS-RC3-01`..`03`)** | **COMPLETADO Y VERIFICADO EN RAMA LOCAL (`fix/uat-rc3-closure`)** | Suite Maven (`205` pruebas, `0` fallos, `0` errores), Vitest (`24/24`) + `build` + `lint` (`0` errores), MySQL 8 `JPA_DDL_AUTO=validate` (`UP`) y evidencias visuales UAT actualizadas. Listo para autorización de publicación `v1.0.0-rc.3`. |
 | **Certificado TLS X.509 con SAN para `sslMode=VERIFY_IDENTITY`** | **EXCEPCIÓN TEMPORAL ACADÉMICA (PENDIENTE DEL PROVEEDOR)** | `mysql5049.site4now.net:3306` presenta certificado autogenerado por MySQL sin SAN; se opera sobre `TLSv1.3` (`TLS_AES_256_GCM_SHA384`) con `sslMode=REQUIRED` hasta atención del proveedor. |
-| **Almacenamiento persistente Cloudflare R2 (`STORAGE_PROVIDER=s3`)** | **ADAPTADOR IMPLEMENTADO / PENDIENTE DE ACTIVACIÓN EN NUBE** | `S3CompatibleObjectStorageService` implementado y probado en pruebas unitarias; requiere prueba de laboratorio en bucket R2 dedicado y revisión de metadatos históricos locales antes de activar `STORAGE_PROVIDER=s3` en Render. |
-| **Independencia operativa de scripts de respaldo Semana 16** | **PROCEDIMIENTO PREPARADO / PENDIENTE DE APLICACIÓN CONTROLADA** | La tarea horaria activa `ExporTrace_MySQL_Backup_Hourly` continúa operando sin interrupción; el procedimiento de copia operativa versionada fuera del repositorio (`C:\ExporTrace_Backups\mysql\scripts\`) queda documentado y listo para ejecución controlada cuando se autorice. |
+| **Almacenamiento persistente Cloudflare R2 (`STORAGE_PROVIDER=s3`)** | **VALIDADO EN LABORATORIO (`12/12 PASS`) / LISTO PARA PRODUCCIÓN (`exportrace-prod-files`)** | Integración real validada (`R2-01`..`R2-12`) en bucket privado `exportrace-test-files` con `OBS-RC3-01` y `OBS-RC3-03` cerrados. Producción usará bucket dedicado `exportrace-prod-files` y token exclusivo tras inventario/conservación de archivos históricos. |
+| **Independencia operativa de scripts de respaldo Semana 16** | **COMPLETADO Y VALIDADO (`LastTaskResult=0`, `HEALTHY`)** | Scripts copiados y sellados con SHA-256 en `C:\ExporTrace_Backups\mysql\scripts\v1.0-semana16\` (`MANIFEST_SHA256.txt`); wrapper actualizado y validado en ejecución controlada (`ExporTrace_MySQL_Backup_Hourly` `HEALTHY`, 3-2-1 verificado en `C:`, `D:` y `OneDrive` AES-256). |
