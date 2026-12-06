@@ -20,6 +20,15 @@ import java.util.List;
 @Service
 public class DocumentService {
 
+    /**
+     * Tipos documentales obligatorios aprobados (OBS-RC3-02 Opción A) para habilitar
+     * READY_FOR_CERTIFICATION y para iniciar certificación sanitaria SANIPES.
+     */
+    public static final List<String> REQUIRED_CERTIFICATION_DOC_TYPES = List.of(
+            "DECLARACION_JURADA",
+            "TICKET_PESAJE"
+    );
+
     @Autowired
     private DocumentRepository documentRepository;
 
@@ -271,6 +280,101 @@ public class DocumentService {
                     registeredSha, null,
                     "No se pudo leer el contenido binario para verificar integridad."
             );
+        }
+    }
+
+    /**
+     * Regla centralizada P0 (OBS-RC3-02 Opción A):
+     * Exige que el lote cuente con al menos una versión ACTIVA, con archivo físico disponible
+     * e integridad SHA-256 verificada para CADA tipo documental obligatorio:
+     *   - DECLARACION_JURADA
+     *   - TICKET_PESAJE
+     *
+     * Si el almacenamiento persistente (p. ej. Cloudflare R2) está temporalmente inaccesible,
+     * impide el avance con HTTP 503 SERVICE_UNAVAILABLE sin clasificar los archivos como perdidos.
+     */
+    public void validateRequiredCertificationDocuments(Lot lot) {
+        if (lot == null || lot.getId() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Lote inválido para validación documental.");
+        }
+
+        List<Document> activeDocs = documentRepository.findByLoteId(lot.getId()).stream()
+                .filter(d -> !Boolean.FALSE.equals(d.getActive()))
+                .toList();
+
+        java.util.List<String> failureReasons = new java.util.ArrayList<>();
+
+        for (String requiredType : REQUIRED_CERTIFICATION_DOC_TYPES) {
+            List<Document> candidates = activeDocs.stream()
+                    .filter(d -> d.getTipo() != null && requiredType.equalsIgnoreCase(d.getTipo().trim()))
+                    .sorted((a, b) -> Integer.compare(
+                            b.getVersion() != null ? b.getVersion() : 0,
+                            a.getVersion() != null ? a.getVersion() : 0))
+                    .toList();
+
+            if (candidates.isEmpty()) {
+                failureReasons.add(requiredType + " (faltante o sin versión activa)");
+                continue;
+            }
+
+            boolean satisfied = false;
+            boolean sawCompromised = false;
+            boolean sawUnavailable = false;
+            boolean sawUnverifiedHash = false;
+
+            for (Document candidate : candidates) {
+                boolean hasValidMetadataRef = candidate.getFilePath() != null
+                        && !candidate.getFilePath().trim().isEmpty()
+                        && candidate.getFileSize() != null
+                        && candidate.getFileSize() > 0
+                        && candidate.getSha256() != null
+                        && !candidate.getSha256().trim().isEmpty();
+
+                if (!hasValidMetadataRef) {
+                    sawUnavailable = true;
+                    continue;
+                }
+
+                DocumentVerificationResult verification = verifyDocument(candidate.getId());
+                if ("STORAGE_UNAVAILABLE".equals(verification.availabilityStatus())
+                        || "STORAGE_UNAVAILABLE".equals(verification.integrityStatus())) {
+                    throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                            "BLOQUEO P0: El almacenamiento persistente de documentos no está disponible temporalmente. No fue posible verificar la documentación obligatoria ("
+                                    + requiredType + ") para el lote " + lot.getCodigo()
+                                    + ". Los archivos no han sido marcados como perdidos; intente nuevamente cuando se restablezca el almacenamiento.");
+                }
+                if ("AVAILABLE".equals(verification.availabilityStatus())
+                        && "VERIFIED".equals(verification.integrityStatus())) {
+                    satisfied = true;
+                    break;
+                }
+                if ("COMPROMISED".equals(verification.integrityStatus())) {
+                    sawCompromised = true;
+                } else if ("UNAVAILABLE".equals(verification.availabilityStatus())) {
+                    sawUnavailable = true;
+                } else {
+                    sawUnverifiedHash = true;
+                }
+            }
+
+            if (!satisfied) {
+                if (sawCompromised) {
+                    failureReasons.add(requiredType + " (integridad SHA-256 comprometida)");
+                } else if (sawUnavailable) {
+                    failureReasons.add(requiredType + " (archivo físico inexistente o registro ficticio)");
+                } else if (sawUnverifiedHash) {
+                    failureReasons.add(requiredType + " (integridad SHA-256 no verificada)");
+                } else {
+                    failureReasons.add(requiredType + " (no válido)");
+                }
+            }
+        }
+
+        if (!failureReasons.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "BLOQUEO P0: No se puede avanzar/iniciar certificación porque la documentación obligatoria del expediente digital está incompleta o no verificable. "
+                            + "Se requieren versiones activas, disponibles e íntegras de DECLARACION_JURADA y TICKET_PESAJE. Detalle: "
+                            + String.join("; ", failureReasons) + ".");
         }
     }
 

@@ -13,6 +13,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
@@ -57,7 +58,7 @@ public class SecurityRbacIntegrationTest {
     private ColdChainRecordRepository coldChainRecordRepository;
 
     @Autowired
-    private DocumentRepository documentRepository;
+    private DocumentService documentService;
 
     private User userProduccion;
     private User userQa;
@@ -150,9 +151,23 @@ public class SecurityRbacIntegrationTest {
         ccr.setFechaHora(LocalDateTime.now().minusHours(1));
         coldChainRecordRepository.save(ccr);
 
-        // Add mandatory document
-        Document doc = new Document("expediente_dj.pdf", "DECLARACION_JURADA", "/app/data/uploads/dj.pdf", "Doc QA", testLot);
-        documentRepository.save(doc);
+        // Add both mandatory P0 documents (OBS-RC3-02 Opción A) with real physical files and verified SHA-256
+        byte[] djBytes = "%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\nDJ-RBAC".getBytes();
+        byte[] tpBytes = "%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\nTP-RBAC".getBytes();
+        documentService.uploadDocumentFile(
+                testLot.getId(),
+                new MockMultipartFile("file", "expediente_dj.pdf", "application/pdf", djBytes),
+                "DECLARACION_JURADA",
+                "Doc QA",
+                null
+        );
+        documentService.uploadDocumentFile(
+                testLot.getId(),
+                new MockMultipartFile("file", "ticket_pesaje.pdf", "application/pdf", tpBytes),
+                "TICKET_PESAJE",
+                "Doc QA",
+                null
+        );
     }
 
     @Test

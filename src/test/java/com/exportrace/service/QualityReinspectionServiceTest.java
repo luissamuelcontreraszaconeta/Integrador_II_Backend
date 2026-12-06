@@ -15,6 +15,7 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -46,6 +47,9 @@ public class QualityReinspectionServiceTest {
 
     @Autowired
     private DocumentRepository documentRepository;
+
+    @Autowired
+    private DocumentService documentService;
 
     @Autowired
     private ColdChainRecordRepository coldChainRepository;
@@ -80,12 +84,23 @@ public class QualityReinspectionServiceTest {
         testLot.setVersion(0L);
         testLot = lotRepository.save(testLot);
 
-        // Required digital documents for Ready-for-certification gate
-        Document dj = new Document("DJ_Origen.pdf", "DECLARACION_JURADA", "https://exportrace.pe/docs/dj.pdf", "QA Tester", testLot);
-        documentRepository.save(dj);
-
-        Document tp = new Document("Ticket_Pesaje.pdf", "TICKET_PESAJE", "https://exportrace.pe/docs/tp.pdf", "QA Tester", testLot);
-        documentRepository.save(tp);
+        // Required digital documents for Ready-for-certification gate (OBS-RC3-02 Opción A)
+        byte[] djBytes = "%PDF-1.4\n%DJ QA Reinspection Test\n%%EOF".getBytes(StandardCharsets.UTF_8);
+        byte[] tpBytes = "%PDF-1.4\n%TP QA Reinspection Test\n%%EOF".getBytes(StandardCharsets.UTF_8);
+        documentService.uploadDocumentFile(
+                testLot.getId(),
+                new MockMultipartFile("file", "DJ_Origen.pdf", "application/pdf", djBytes),
+                "DECLARACION_JURADA",
+                "produccion@exportrace.pe",
+                "PRODUCCION"
+        );
+        documentService.uploadDocumentFile(
+                testLot.getId(),
+                new MockMultipartFile("file", "Ticket_Pesaje.pdf", "application/pdf", tpBytes),
+                "TICKET_PESAJE",
+                "produccion@exportrace.pe",
+                "PRODUCCION"
+        );
 
         // Required cold chain record
         ColdChainRecord ccr = new ColdChainRecord();

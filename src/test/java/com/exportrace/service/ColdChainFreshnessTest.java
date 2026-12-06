@@ -9,9 +9,11 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpStatus;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -53,6 +55,9 @@ public class ColdChainFreshnessTest {
     private DocumentRepository documentRepository;
 
     @Autowired
+    private DocumentService documentService;
+
+    @Autowired
     private AuditLogRepository auditLogRepository;
 
     private Lot testLot;
@@ -89,8 +94,22 @@ public class ColdChainFreshnessTest {
     }
 
     private void addMandatoryDocument() {
-        Document doc = new Document("expediente_sanipes.pdf", "DECLARACION_JURADA", "/app/data/uploads/exp.pdf", "Doc QA", testLot);
-        documentRepository.save(doc);
+        byte[] djBytes = "%PDF-1.4\n%DJ Freshness Test\n%%EOF".getBytes(StandardCharsets.UTF_8);
+        byte[] tpBytes = "%PDF-1.4\n%TP Freshness Test\n%%EOF".getBytes(StandardCharsets.UTF_8);
+        documentService.uploadDocumentFile(
+                testLot.getId(),
+                new MockMultipartFile("file", "dj_freshness.pdf", "application/pdf", djBytes),
+                "DECLARACION_JURADA",
+                "produccion@exportrace.pe",
+                "PRODUCCION"
+        );
+        documentService.uploadDocumentFile(
+                testLot.getId(),
+                new MockMultipartFile("file", "tp_freshness.pdf", "application/pdf", tpBytes),
+                "TICKET_PESAJE",
+                "produccion@exportrace.pe",
+                "PRODUCCION"
+        );
     }
 
     @Test

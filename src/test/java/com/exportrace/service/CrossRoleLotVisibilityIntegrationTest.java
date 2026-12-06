@@ -559,12 +559,25 @@ public class CrossRoleLotVisibilityIntegrationTest {
                 "file",
                 "declaracion_jurada_origen.pdf",
                 "application/pdf",
-                "%PDF-1.4\n%CrossRoleTest\n%%EOF".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+                "%PDF-1.4\n%CrossRoleTest DJ\n%%EOF".getBytes(java.nio.charset.StandardCharsets.UTF_8)
         );
         mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
                         .multipart("/api/documents/lot/" + lotId + "/upload")
                         .file(pdfFile)
                         .param("tipo", "DECLARACION_JURADA")
+                        .header("Authorization", "Bearer " + tokenProduccion))
+                .andExpect(status().isOk());
+
+        org.springframework.mock.web.MockMultipartFile pesajeFile = new org.springframework.mock.web.MockMultipartFile(
+                "file",
+                "ticket_pesaje_planta.pdf",
+                "application/pdf",
+                "%PDF-1.4\n%CrossRoleTest Pesaje\n%%EOF".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+        );
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .multipart("/api/documents/lot/" + lotId + "/upload")
+                        .file(pesajeFile)
+                        .param("tipo", "TICKET_PESAJE")
                         .header("Authorization", "Bearer " + tokenProduccion))
                 .andExpect(status().isOk());
     }

@@ -35,6 +35,9 @@ public class LotStateMachineService {
     private DocumentRepository documentRepository;
 
     @Autowired
+    private DocumentService documentService;
+
+    @Autowired
     private NotificationService notificationService;
 
     @Autowired
@@ -206,27 +209,24 @@ public class LotStateMachineService {
                     "BLOQUEO P0: No se puede iniciar certificación porque existe una desviación crítica de temperatura en cadena de frío.");
         }
 
-        // Caso 6: Documentación obligatoria incompleta (solo contar documentos activos)
-        List<Document> docs = documentRepository.findByLoteId(lot.getId()).stream()
-                .filter(d -> !Boolean.FALSE.equals(d.getActive()))
-                .toList();
-        if (docs.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-                    "BLOQUEO P0: No se puede iniciar certificación porque la documentación obligatoria del expediente digital está incompleta.");
-        }
+        // Caso 6 / OBS-RC3-02 (Opción A): Exigir DECLARACION_JURADA y TICKET_PESAJE activos, disponibles e íntegros (SHA-256)
+        documentService.validateRequiredCertificationDocuments(lot);
     }
 
     public void validateCanStartCertification(Lot lot) {
         LotStatus current = LotStatus.fromString(lot.getEstado());
-        if (current == LotStatus.REGISTERED || current == LotStatus.OBSERVED || current == LotStatus.REJECTED) {
-            validateCanBeReadyForCertification(lot);
-        } else if (current != LotStatus.READY_FOR_CERTIFICATION && current != LotStatus.IN_CERTIFICATION) {
-            validateCanBeReadyForCertification(lot);
+        if (current == LotStatus.CERTIFIED || current == LotStatus.READY_FOR_DISPATCH || current == LotStatus.DISPATCHED) {
+            return;
         }
+        // Revalidación obligatoria al iniciar certificación SANIPES (incluyendo desde READY_FOR_CERTIFICATION)
+        validateCanBeReadyForCertification(lot);
     }
 
     public void validateCanBeCertified(Lot lot) {
-        validateCanStartCertification(lot);
+        LotStatus current = LotStatus.fromString(lot.getEstado());
+        if (current != LotStatus.IN_CERTIFICATION && current != LotStatus.CERTIFIED) {
+            validateCanStartCertification(lot);
+        }
     }
 
     public void validateCanBeReadyForDispatch(Lot lot) {
