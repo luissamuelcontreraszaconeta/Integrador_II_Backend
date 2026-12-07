@@ -2,6 +2,8 @@ package com.exportrace.controller;
 
 import com.exportrace.dto.ColdChainIncidentDTO;
 import com.exportrace.dto.ColdChainRecordDTO;
+import com.exportrace.dto.ColdChainSummaryDTO;
+import com.exportrace.dto.QaEvaluateIncidentRequestDTO;
 import com.exportrace.dto.ResolveIncidentRequestDTO;
 import com.exportrace.dto.ThermalProfileDTO;
 import com.exportrace.service.ColdChainService;
@@ -37,15 +39,33 @@ public class ColdChainController {
         return ResponseEntity.ok(coldChainService.getIncidentsByLotIdentifier(lotId));
     }
 
+    @GetMapping("/lot/{lotId}/summary")
+    public ResponseEntity<ColdChainSummaryDTO> getSummaryByLotId(@PathVariable String lotId) {
+        return ResponseEntity.ok(coldChainService.getSummaryByLotIdentifier(lotId));
+    }
+
+    private String extractPrimaryRole(Authentication authentication) {
+        if (authentication == null || authentication.getAuthorities() == null) {
+            return "QA";
+        }
+        return authentication.getAuthorities().stream()
+                .map(a -> a.getAuthority())
+                .filter(a -> a != null && a.startsWith("ROLE_"))
+                .map(a -> a.replace("ROLE_", ""))
+                .findFirst()
+                .orElseGet(() -> authentication.getAuthorities().stream()
+                        .map(a -> a.getAuthority().replace("ROLE_", ""))
+                        .findFirst()
+                        .orElse("QA"));
+    }
+
     @PostMapping("/lot/{lotId}")
     public ResponseEntity<ColdChainRecordDTO> addLog(
             @PathVariable String lotId,
             @RequestBody ColdChainRecordDTO dto,
             Authentication authentication) {
         String email = authentication != null ? authentication.getName() : "qa@exportrace.pe";
-        String role = authentication != null && authentication.getAuthorities().stream().findFirst().isPresent()
-                ? authentication.getAuthorities().stream().findFirst().get().getAuthority().replace("ROLE_", "")
-                : "QA";
+        String role = extractPrimaryRole(authentication);
         Long resolvedId = coldChainService.findLotByIdentifier(lotId).getId();
         ColdChainRecordDTO saved = coldChainService.addTemperatureLog(resolvedId, dto, email, role);
         return ResponseEntity.ok(saved);
@@ -58,36 +78,41 @@ public class ColdChainController {
             @RequestBody(required = false) Map<String, String> body,
             Authentication authentication) {
         String email = authentication != null ? authentication.getName() : "qa@exportrace.pe";
-        String role = authentication != null && authentication.getAuthorities().stream().findFirst().isPresent()
-                ? authentication.getAuthorities().stream().findFirst().get().getAuthority().replace("ROLE_", "")
-                : "QA";
+        String role = extractPrimaryRole(authentication);
         String notes = body != null ? body.get("notes") : null;
         return ResponseEntity.ok(coldChainService.reviewIncident(incidentId, email, role, notes));
     }
 
     @PostMapping("/incidents/{incidentId}/resolve")
-    @PreAuthorize("hasAnyRole('QA', 'ADMINISTRADOR', 'SUPERADMIN')")
+    @PreAuthorize("hasAnyRole('QA', 'LOGISTICA', 'ADMINISTRADOR', 'SUPERADMIN')")
     public ResponseEntity<ColdChainIncidentDTO> resolveIncident(
             @PathVariable Long incidentId,
             @Valid @RequestBody ResolveIncidentRequestDTO request,
             Authentication authentication) {
         String email = authentication != null ? authentication.getName() : "qa@exportrace.pe";
-        String role = authentication != null && authentication.getAuthorities().stream().findFirst().isPresent()
-                ? authentication.getAuthorities().stream().findFirst().get().getAuthority().replace("ROLE_", "")
-                : "QA";
+        String role = extractPrimaryRole(authentication);
         return ResponseEntity.ok(coldChainService.resolveIncident(incidentId, request, email, role));
     }
 
+    @PostMapping("/incidents/{incidentId}/qa-evaluate")
+    @PreAuthorize("hasAnyRole('QA', 'SUPERADMIN')")
+    public ResponseEntity<ColdChainIncidentDTO> evaluateIncidentByQa(
+            @PathVariable Long incidentId,
+            @Valid @RequestBody QaEvaluateIncidentRequestDTO request,
+            Authentication authentication) {
+        String email = authentication != null ? authentication.getName() : "qa@exportrace.pe";
+        String role = extractPrimaryRole(authentication);
+        return ResponseEntity.ok(coldChainService.evaluateIncidentByQa(incidentId, request, email, role));
+    }
+
     @PostMapping("/lot/{lotId}/resolve-alert")
-    @PreAuthorize("hasAnyRole('QA', 'ADMINISTRADOR', 'SUPERADMIN')")
+    @PreAuthorize("hasAnyRole('QA', 'LOGISTICA', 'ADMINISTRADOR', 'SUPERADMIN')")
     public ResponseEntity<?> resolveLatestAlert(
             @PathVariable String lotId,
             @Valid @RequestBody ResolveIncidentRequestDTO request,
             Authentication authentication) {
         String email = authentication != null ? authentication.getName() : "qa@exportrace.pe";
-        String role = authentication != null && authentication.getAuthorities().stream().findFirst().isPresent()
-                ? authentication.getAuthorities().stream().findFirst().get().getAuthority().replace("ROLE_", "")
-                : "QA";
+        String role = extractPrimaryRole(authentication);
         
         List<ColdChainIncidentDTO> incidents = coldChainService.getIncidentsByLotIdentifier(lotId);
         ColdChainIncidentDTO active = incidents.stream()

@@ -58,9 +58,32 @@ public class ColdChainIncident {
     @Column(columnDefinition = "TEXT")
     private String observaciones;
 
+    // OBS-RC4-02 (Opción 2 Estricta): categoría, lectura de verificación y evaluación QA explícita
+    @Column(name = "incident_category")
+    private String incidentCategory = "THERMAL_DEVIATION"; // THERMAL_DEVIATION, DATA_ENTRY_ERROR
+
+    @Column(name = "rectified_temperature")
+    private Double rectifiedTemperature;
+
+    @Column(name = "verification_reading_id")
+    private Long verificationReadingId;
+
+    @Column(name = "qa_disposition")
+    private String qaDisposition; // NULL / PENDING (histórico sin evaluar), FAVORABLE, DESFAVORABLE
+
+    @Column(name = "qa_evaluated_by")
+    private String qaEvaluatedBy;
+
+    @Column(name = "qa_evaluated_at")
+    private LocalDateTime qaEvaluatedAt;
+
+    @Column(name = "qa_evaluation_notes", columnDefinition = "TEXT")
+    private String qaEvaluationNotes;
+
     public ColdChainIncident() {
         this.fechaCreacion = LocalDateTime.now();
         this.estado = "ACTIVE";
+        this.incidentCategory = "THERMAL_DEVIATION";
     }
 
     public ColdChainIncident(Lot lote, ColdChainRecord record, Double temperaturaLeida, Double temperaturaLimite, String tipoConservacion) {
@@ -70,6 +93,7 @@ public class ColdChainIncident {
         this.temperaturaLimite = temperaturaLimite;
         this.tipoConservacion = tipoConservacion;
         this.estado = "ACTIVE";
+        this.incidentCategory = "THERMAL_DEVIATION";
         this.fechaCreacion = LocalDateTime.now();
     }
 
@@ -121,4 +145,25 @@ public class ColdChainIncident {
 
     public String getObservaciones() { return observaciones; }
     public void setObservaciones(String observaciones) { this.observaciones = observaciones; }
+
+    public String getIncidentCategory() { return incidentCategory; }
+    public void setIncidentCategory(String incidentCategory) { this.incidentCategory = incidentCategory; }
+
+    public Double getRectifiedTemperature() { return rectifiedTemperature; }
+    public void setRectifiedTemperature(Double rectifiedTemperature) { this.rectifiedTemperature = rectifiedTemperature; }
+
+    public Long getVerificationReadingId() { return verificationReadingId; }
+    public void setVerificationReadingId(Long verificationReadingId) { this.verificationReadingId = verificationReadingId; }
+
+    public String getQaDisposition() { return qaDisposition; }
+    public void setQaDisposition(String qaDisposition) { this.qaDisposition = qaDisposition; }
+
+    public String getQaEvaluatedBy() { return qaEvaluatedBy; }
+    public void setQaEvaluatedBy(String qaEvaluatedBy) { this.qaEvaluatedBy = qaEvaluatedBy; }
+
+    public LocalDateTime getQaEvaluatedAt() { return qaEvaluatedAt; }
+    public void setQaEvaluatedAt(LocalDateTime qaEvaluatedAt) { this.qaEvaluatedAt = qaEvaluatedAt; }
+
+    public String getQaEvaluationNotes() { return qaEvaluationNotes; }
+    public void setQaEvaluationNotes(String qaEvaluationNotes) { this.qaEvaluationNotes = qaEvaluationNotes; }
 }

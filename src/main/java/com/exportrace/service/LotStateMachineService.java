@@ -1,5 +1,6 @@
 package com.exportrace.service;
 
+import com.exportrace.dto.ColdChainSummaryDTO;
 import com.exportrace.entity.*;
 import com.exportrace.repository.*;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -30,6 +31,9 @@ public class LotStateMachineService {
 
     @Autowired
     private ColdChainIncidentRepository coldChainIncidentRepository;
+
+    @Autowired
+    private ColdChainService coldChainService;
 
     @Autowired
     private DocumentRepository documentRepository;
@@ -157,15 +161,9 @@ public class LotStateMachineService {
                     "BLOQUEO P0: No se puede iniciar certificación porque el lote tiene una inspección QA con resultado '" + qi.getResultadoOrganoleptico() + "'. Se requiere dictamen CONFORME.");
         }
 
-        // Caso 5: Cadena de frío con desviación crítica o incidencias activas
-        List<ColdChainIncident> activeIncidents = coldChainIncidentRepository.findByLoteIdAndEstadoIn(lot.getId(), List.of("ACTIVE", "UNDER_REVIEW"));
-        if (!activeIncidents.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-                    "BLOQUEO P0: No se puede iniciar certificación porque existe una desviación crítica de temperatura en cadena de frío sin subsanar.");
-        }
-
-        List<ColdChainRecord> coldRecords = coldChainRecordRepository.findByLoteIdOrderByFechaHoraDesc(lot.getId());
-        if (coldRecords == null || coldRecords.isEmpty()) {
+        // Caso 5 / OBS-RC4-02 (Opción 2 Estricta): Fuente única de verdad de conformidad térmica
+        ColdChainSummaryDTO coldSummary = coldChainService.evaluateColdChainSummary(lot);
+        if ("NO_DATA".equals(coldSummary.getCurrentComplianceState())) {
             auditService.logAction(
                     "COLD_CHAIN_DATA_GAP",
                     "FRIO",
@@ -179,10 +177,7 @@ public class LotStateMachineService {
                     "BLOQUEO P0: No se puede iniciar certificación debido a información térmica insuficiente o inexistente en cadena de frío.");
         }
 
-        // Caso 8: Verificación de frescura térmica (máximo 12 horas de antigüedad)
-        ColdChainRecord latestCold = coldRecords.get(0);
-        LocalDateTime cutoff = LocalDateTime.now().minusHours(maxReadingAgeHours);
-        if (latestCold.getFechaHora() == null || latestCold.getFechaHora().isBefore(cutoff)) {
+        if ("STALE_DATA".equals(coldSummary.getCurrentComplianceState())) {
             auditService.logAction(
                     "COLD_CHAIN_DATA_GAP",
                     "FRIO",
@@ -202,11 +197,12 @@ public class LotStateMachineService {
                     "BLOQUEO P0: No se puede iniciar certificación debido a lecturas térmicas discontinuas u obsoletas (última lectura excede " + maxReadingAgeHours + " horas).");
         }
 
-        boolean hasUnresolvedCriticalCold = coldRecords.stream().anyMatch(c -> "CRITICAL".equalsIgnoreCase(c.getEstadoMedicion()))
-                && coldChainIncidentRepository.findByLoteIdOrderByFechaCreacionDesc(lot.getId()).stream().noneMatch(i -> "RESOLVED".equalsIgnoreCase(i.getEstado()));
-        if (hasUnresolvedCriticalCold) {
+        if (!coldSummary.isCertificationEligible()) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-                    "BLOQUEO P0: No se puede iniciar certificación porque existe una desviación crítica de temperatura en cadena de frío.");
+                    "BLOQUEO P0: No se puede iniciar certificación. "
+                            + (coldSummary.getBlockingReason() != null
+                            ? coldSummary.getBlockingReason()
+                            : "Cadena de frío no conforme."));
         }
 
         // Caso 6 / OBS-RC3-02 (Opción A): Exigir DECLARACION_JURADA y TICKET_PESAJE activos, disponibles e íntegros (SHA-256)
@@ -231,29 +227,28 @@ public class LotStateMachineService {
 
     public void validateCanBeReadyForDispatch(Lot lot) {
         LotStatus current = LotStatus.fromString(lot.getEstado());
+        SanitaryCertification cert = sanitaryCertificationRepository.findByLoteId(lot.getId()).orElse(null);
+        boolean isObservedWithApprovedCert = current == LotStatus.OBSERVED && cert != null && "APROBADO".equalsIgnoreCase(cert.getEstado());
+
         // Caso 8: Trámite en evaluación o no certificado no puede marcarse para despacho
-        if (current != LotStatus.CERTIFIED && current != LotStatus.READY_FOR_DISPATCH) {
+        if (current != LotStatus.CERTIFIED && current != LotStatus.READY_FOR_DISPATCH && !isObservedWithApprovedCert) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
                     "BLOQUEO P0: El lote " + lot.getCodigo() + " debe estar CERTIFICADO antes de pasar a preparación de despacho. Estado actual: " + current.getEtiqueta());
         }
 
-        SanitaryCertification cert = sanitaryCertificationRepository.findByLoteId(lot.getId()).orElse(null);
         if (cert == null || !"APROBADO".equalsIgnoreCase(cert.getEstado())) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
                     "BLOQUEO P0: No se puede habilitar despacho. El trámite SANIPES se encuentra en estado: " + (cert != null ? cert.getEstado() : "NO INICIADO"));
         }
 
-        // BR-P1-013 / Decisión 6: Bloqueo si hay incidencias térmicas activas
-        List<ColdChainIncident> activeIncidents = coldChainIncidentRepository.findByLoteIdAndEstadoIn(lot.getId(), List.of("ACTIVE", "UNDER_REVIEW"));
-        if (!activeIncidents.isEmpty()) {
+        // OBS-RC4-02 / BR-P1-013: Fuente única de verdad de conformidad térmica estricta
+        ColdChainSummaryDTO coldSummary = coldChainService.evaluateColdChainSummary(lot);
+        if (!coldSummary.isDispatchEligible()) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-                    "BLOQUEO P0 / P1-013: Despacho denegado. El lote presenta una incidencia crítica de temperatura en cadena de frío pendiente de resolución técnica.");
-        }
-
-        List<ColdChainRecord> coldRecords = coldChainRecordRepository.findByLoteIdOrderByFechaHoraDesc(lot.getId());
-        if (coldRecords == null || coldRecords.isEmpty() || coldRecords.get(0).getFechaHora() == null || coldRecords.get(0).getFechaHora().isBefore(LocalDateTime.now().minusHours(maxReadingAgeHours))) {
-            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-                    "BLOQUEO P0: Despacho denegado por inconsistencia en cadena de frío: información térmica insuficiente o discontinua (última lectura excede " + maxReadingAgeHours + " horas).");
+                    "BLOQUEO P0 / P1-013: Despacho denegado por cadena de frío. "
+                            + (coldSummary.getBlockingReason() != null
+                            ? coldSummary.getBlockingReason()
+                            : "Cadena de frío no conforme."));
         }
     }
 
@@ -272,17 +267,14 @@ public class LotStateMachineService {
                     "BLOQUEO P0: Despacho denegado. Se requiere Certificado Sanitario SANIPES en estado APROBADO.");
         }
 
-        // BR-P1-013 / Decisión 6: Bloqueo si hay incidencias térmicas activas
-        List<ColdChainIncident> activeIncidents = coldChainIncidentRepository.findByLoteIdAndEstadoIn(lot.getId(), List.of("ACTIVE", "UNDER_REVIEW"));
-        if (!activeIncidents.isEmpty()) {
+        // OBS-RC4-02 / BR-P1-013: Fuente única de verdad de conformidad térmica estricta
+        ColdChainSummaryDTO coldSummary = coldChainService.evaluateColdChainSummary(lot);
+        if (!coldSummary.isDispatchEligible()) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-                    "BLOQUEO P0 / P1-013: Despacho denegado. El lote presenta una incidencia crítica de temperatura en cadena de frío pendiente de resolución técnica.");
-        }
-
-        List<ColdChainRecord> coldRecords = coldChainRecordRepository.findByLoteIdOrderByFechaHoraDesc(lot.getId());
-        if (coldRecords == null || coldRecords.isEmpty() || coldRecords.get(0).getFechaHora() == null || coldRecords.get(0).getFechaHora().isBefore(LocalDateTime.now().minusHours(maxReadingAgeHours))) {
-            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-                    "BLOQUEO P0: Despacho denegado por inconsistencia en cadena de frío: información térmica insuficiente o discontinua (última lectura excede " + maxReadingAgeHours + " horas).");
+                    "BLOQUEO P0 / P1-013: Despacho denegado por cadena de frío. "
+                            + (coldSummary.getBlockingReason() != null
+                            ? coldSummary.getBlockingReason()
+                            : "Cadena de frío no conforme."));
         }
     }
 
