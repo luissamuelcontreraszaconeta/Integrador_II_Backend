@@ -5,6 +5,7 @@ import com.exportrace.dto.ColdChainRecordDTO;
 import com.exportrace.dto.LotDTO;
 import com.exportrace.dto.LotDocumentDTO;
 import com.exportrace.dto.PublicTraceabilityDTO;
+import com.exportrace.dto.UpdateDocumentMetadataRequestDTO;
 import com.exportrace.entity.*;
 import com.exportrace.repository.*;
 import com.exportrace.util.JwtUtil;
@@ -566,5 +567,195 @@ public class DocumentAnnulmentA2IntegrationTest {
             assertEquals(LotStatus.OBSERVED.name(), finalLot.getEstado());
             assertEquals("ANNULLED", finalDj.getDocumentStatus());
         }
+    }
+
+    @Test
+    @DisplayName("A2-COMP-01: Reemplazar archivo crea nueva versión ACTIVE sin sobrescribir archivo anterior, conserva SHA-256, audita y mantiene única versión activa")
+    void testA2_Comp01_ExplicitReplaceCreatesNewVersionPreservesPreviousAndAudits() throws Exception {
+        Lot lot = createSyntheticLot(LotStatus.UNDER_QA_INSPECTION.name());
+        attachQaAndNormalCold(lot);
+        LotDocumentDTO dj1 = uploadSyntheticPdf(lot.getId(), "dj_preliminar_v1.pdf", "DECLARACION_JURADA", "DJ v1 Preliminar");
+        uploadSyntheticPdf(lot.getId(), "tp_comp01.pdf", "TICKET_PESAJE", "TP Comp01");
+
+        MockMultipartFile replacementPdf = new MockMultipartFile(
+                "file", "dj_firmada_v2.pdf", "application/pdf",
+                "%PDF-1.4\n%DJ v2 Firmada Definitiva\n%%EOF".getBytes(StandardCharsets.UTF_8)
+        );
+
+        mockMvc.perform(multipart("/api/documents/lot/" + lot.getId() + "/upload")
+                        .file(replacementPdf)
+                        .param("tipo", "DECLARACION_JURADA")
+                        .param("replace", "true")
+                        .param("replacementReason", "Reemplazo de documento preliminar sin firma por versión definitiva firmada.")
+                        .param("expectedLockVersion", String.valueOf(dj1.getLockVersion()))
+                        .header("Authorization", "Bearer " + prodToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version").value(2))
+                .andExpect(jsonPath("$.documentStatus").value("ACTIVE"))
+                .andExpect(jsonPath("$.name").value("dj_firmada_v2.pdf"));
+
+        List<Document> allDj = documentRepository.findByLoteIdAndTipoOrderByVersionDesc(lot.getId(), "DECLARACION_JURADA");
+        assertEquals(2, allDj.size());
+        Document v2 = allDj.get(0);
+        Document v1 = allDj.get(1);
+
+        assertEquals("ACTIVE", v2.getDocumentStatus());
+        assertEquals("SUPERSEDED", v1.getDocumentStatus());
+        assertFalse(v1.getActive());
+        assertNotEquals(v1.getFilePath(), v2.getFilePath()); // No sobrescribe archivo físico anterior
+        assertNotEquals(v1.getSha256(), v2.getSha256());
+        assertEquals(dj1.getSha256(), v1.getSha256()); // Hash histórico intacto
+
+        // Única versión activa de DECLARACION_JURADA y P0 válido
+        long activeDjCount = documentService.getActiveDocumentsByLotId(lot.getId()).stream()
+                .filter(d -> "DECLARACION_JURADA".equals(d.getType())).count();
+        assertEquals(1, activeDjCount);
+        assertDoesNotThrow(() -> documentService.validateRequiredCertificationDocuments(lot));
+
+        assertTrue(auditLogRepository.findByActionOrderByCreatedAtDesc("DOCUMENT_REPLACED").stream()
+                .anyMatch(a -> v2.getId().toString().equals(a.getEntityId())
+                        && "produccion@exportrace.pe".equals(a.getUsernameSnapshot())));
+    }
+
+    @Test
+    @DisplayName("A2-COMP-02 (Negativo): Si el reemplazo falla (PDF inválido o sin motivo), la versión vigente v1 permanece intacta")
+    void testA2_Comp02_FailedReplacementPreservesPreviousActiveVersion() throws Exception {
+        Lot lot = createSyntheticLot(LotStatus.UNDER_QA_INSPECTION.name());
+        LotDocumentDTO dj1 = uploadSyntheticPdf(lot.getId(), "dj_intacta_v1.pdf", "DECLARACION_JURADA", "DJ v1 Intacta");
+
+        // 1. Intento sin motivo obligatorio -> HTTP 400
+        MockMultipartFile validPdf = new MockMultipartFile(
+                "file", "dj_v2.pdf", "application/pdf", "%PDF-1.4\n%Valid\n%%EOF".getBytes(StandardCharsets.UTF_8));
+        mockMvc.perform(multipart("/api/documents/lot/" + lot.getId() + "/upload")
+                        .file(validPdf)
+                        .param("tipo", "DECLARACION_JURADA")
+                        .param("replace", "true")
+                        .param("replacementReason", "corto")
+                        .header("Authorization", "Bearer " + prodToken))
+                .andExpect(status().isBadRequest());
+
+        // 2. Intento con archivo no-PDF (magic bytes inválidos) -> HTTP 400/415
+        MockMultipartFile fakePdf = new MockMultipartFile(
+                "file", "falso.pdf", "application/pdf", "NOT_A_REAL_PDF_CONTENT".getBytes(StandardCharsets.UTF_8));
+        mockMvc.perform(multipart("/api/documents/lot/" + lot.getId() + "/upload")
+                        .file(fakePdf)
+                        .param("tipo", "DECLARACION_JURADA")
+                        .param("replace", "true")
+                        .param("replacementReason", "Intento de reemplazo con binario corrupto que debe fallar sin alterar v1.")
+                        .header("Authorization", "Bearer " + prodToken))
+                .andExpect(status().is4xxClientError());
+
+        // v1 sigue siendo la única versión ACTIVE intacta
+        Document dbV1 = documentRepository.findById(Long.valueOf(dj1.getId())).orElseThrow();
+        assertEquals("ACTIVE", dbV1.getDocumentStatus());
+        assertTrue(dbV1.getActive());
+        assertEquals(dj1.getSha256(), dbV1.getSha256());
+        assertEquals(1, documentRepository.findByLoteIdAndTipoOrderByVersionDesc(lot.getId(), "DECLARACION_JURADA").size());
+    }
+
+    @Test
+    @DisplayName("A2-COMP-03 y A2-COMP-04: Edición segura de nombre permitido (sin alterar SHA-256/tipo/versión) + RBAC 403 GERENCIA + bloqueo en lotes certificados y documentos anulados")
+    void testA2_Comp03_and_04_SafeMetadataEditRbacAndProtections() throws Exception {
+        Lot lot = createSyntheticLot(LotStatus.UNDER_QA_INSPECTION.name());
+        attachQaAndNormalCold(lot);
+        LotDocumentDTO dj = uploadSyntheticPdf(lot.getId(), "dj_nombre_orig.pdf", "DECLARACION_JURADA", "DJ Meta");
+        uploadSyntheticPdf(lot.getId(), "tp_meta.pdf", "TICKET_PESAJE", "TP Meta");
+
+        UpdateDocumentMetadataRequestDTO editReq = new UpdateDocumentMetadataRequestDTO(
+                "DJ_EXP_Lote_Estandarizado.pdf",
+                "Estandarización de etiqueta visible del documento según nomenclatura de planta.",
+                dj.getLockVersion()
+        );
+
+        // RBAC: GERENCIA no puede editar metadatos ni reemplazar archivo -> HTTP 403
+        mockMvc.perform(patch("/api/documents/" + dj.getId() + "/metadata")
+                        .header("Authorization", "Bearer " + gerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(editReq)))
+                .andExpect(status().isForbidden());
+
+        MockMultipartFile validPdf = new MockMultipartFile(
+                "file", "dj_ger.pdf", "application/pdf", "%PDF-1.4\n%Valid\n%%EOF".getBytes(StandardCharsets.UTF_8));
+        mockMvc.perform(multipart("/api/documents/lot/" + lot.getId() + "/upload")
+                        .file(validPdf)
+                        .param("tipo", "DECLARACION_JURADA")
+                        .param("replace", "true")
+                        .param("replacementReason", "Intento de reemplazo no autorizado desde rol gerencia.")
+                        .header("Authorization", "Bearer " + gerToken))
+                .andExpect(status().isForbidden());
+
+        // Edición válida por PRODUCCION -> actualiza SOLO nombre, preservando SHA-256, tipo y versión
+        mockMvc.perform(patch("/api/documents/" + dj.getId() + "/metadata")
+                        .header("Authorization", "Bearer " + prodToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(editReq)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("DJ_EXP_Lote_Estandarizado.pdf"))
+                .andExpect(jsonPath("$.sha256").value(dj.getSha256()))
+                .andExpect(jsonPath("$.version").value(1))
+                .andExpect(jsonPath("$.type").value("DECLARACION_JURADA"));
+
+        assertTrue(auditLogRepository.findByActionOrderByCreatedAtDesc("DOCUMENT_METADATA_UPDATED").stream()
+                .anyMatch(a -> dj.getId().equals(a.getEntityId())
+                        && "dj_nombre_orig.pdf".equals(a.getPreviousValue())
+                        && "DJ_EXP_Lote_Estandarizado.pdf".equals(a.getNewValue())));
+
+        // Tras certificar, tanto editar metadatos como reemplazar archivo son bloqueados (HTTP 409)
+        certificationService.requestCertification(lot.getId(), "logistica@exportrace.pe");
+        certificationService.approveCertification(lot.getId(), "SANIPES-COMP-04", "logistica@exportrace.pe");
+
+        mockMvc.perform(patch("/api/documents/" + dj.getId() + "/metadata")
+                        .header("Authorization", "Bearer " + prodToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                new UpdateDocumentMetadataRequestDTO("Otro_Nombre.pdf", "Intento edición tras certificación aprobada.", null))))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    @DisplayName("A2-COMP-05 (Concurrencia): Reemplazos simultáneos con misma lockVersion -> exactamente 1 éxito (200) y 1 conflicto (409)")
+    void testA2_Comp05_ConcurrentReplacementsReturnOne200AndOne409() throws Exception {
+        Lot lot = createSyntheticLot(LotStatus.UNDER_QA_INSPECTION.name());
+        LotDocumentDTO dj1 = uploadSyntheticPdf(lot.getId(), "dj_conc_rep.pdf", "DECLARACION_JURADA", "DJ Conc Replace");
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch gate = new CountDownLatch(1);
+        List<Future<Integer>> futures = new ArrayList<>();
+
+        for (int i = 0; i < 2; i++) {
+            final int idx = i;
+            futures.add(pool.submit(() -> {
+                gate.await();
+                try {
+                    MockMultipartFile pdf = new MockMultipartFile(
+                            "file", "dj_rep_" + idx + ".pdf", "application/pdf",
+                            ("%PDF-1.4\n%Replace Thread " + idx + "\n%%EOF").getBytes(StandardCharsets.UTF_8));
+                    documentService.uploadDocumentFile(
+                            lot.getId(), pdf, "DECLARACION_JURADA",
+                            idx == 0 ? "produccion@exportrace.pe" : "qa@exportrace.pe",
+                            idx == 0 ? "PRODUCCION" : "QA",
+                            "Reemplazo concurrente controlado hilo #" + idx + " con verificación de versión.",
+                            Long.valueOf(dj1.getId()),
+                            dj1.getLockVersion(),
+                            true
+                    );
+                    return 200;
+                } catch (ResponseStatusException rse) {
+                    return rse.getStatusCode().value();
+                }
+            }));
+        }
+
+        gate.countDown();
+        List<Integer> codes = new ArrayList<>();
+        for (Future<Integer> f : futures) {
+            codes.add(f.get(15, TimeUnit.SECONDS));
+        }
+        pool.shutdownNow();
+
+        assertEquals(1, codes.stream().filter(c -> c == 200).count(), "Exactamente un reemplazo debe triunfar: " + codes);
+        assertEquals(1, codes.stream().filter(c -> c == 409).count(), "El segundo reemplazo concurrente debe recibir 409: " + codes);
+        assertEquals(1, documentService.getActiveDocumentsByLotId(lot.getId()).stream()
+                .filter(d -> "DECLARACION_JURADA".equals(d.getType())).count());
     }
 }

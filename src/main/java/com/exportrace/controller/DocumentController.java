@@ -2,6 +2,7 @@ package com.exportrace.controller;
 
 import com.exportrace.dto.AnnulDocumentRequestDTO;
 import com.exportrace.dto.LotDocumentDTO;
+import com.exportrace.dto.UpdateDocumentMetadataRequestDTO;
 import com.exportrace.entity.Document;
 import com.exportrace.service.DocumentService;
 import jakarta.validation.Valid;
@@ -63,10 +64,26 @@ public class DocumentController {
             @PathVariable Long lotId,
             @RequestParam("file") MultipartFile file,
             @RequestParam(value = "tipo", required = false, defaultValue = "DECLARACION_JURADA") String tipo,
+            @RequestParam(value = "replacementReason", required = false) String replacementReason,
+            @RequestParam(value = "expectedDocumentId", required = false) Long expectedDocumentId,
+            @RequestParam(value = "expectedLockVersion", required = false) Long expectedLockVersion,
+            @RequestParam(value = "replace", required = false, defaultValue = "false") boolean replace,
             Authentication authentication) {
         String email = authentication != null ? authentication.getName() : "sistema@exportrace.pe";
         String role = extractPrimaryRole(authentication);
-        return ResponseEntity.ok(documentService.uploadDocumentFile(lotId, file, tipo, email, role));
+        return ResponseEntity.ok(documentService.uploadDocumentFile(
+                lotId, file, tipo, email, role, replacementReason, expectedDocumentId, expectedLockVersion, replace));
+    }
+
+    @PatchMapping("/{documentId}/metadata")
+    @PreAuthorize("hasAnyRole('PRODUCCION', 'QA', 'LOGISTICA', 'ADMINISTRADOR', 'SUPERADMIN')")
+    public ResponseEntity<LotDocumentDTO> updateDocumentMetadata(
+            @PathVariable Long documentId,
+            @Valid @RequestBody UpdateDocumentMetadataRequestDTO request,
+            Authentication authentication) {
+        String email = authentication != null ? authentication.getName() : "sistema@exportrace.pe";
+        String role = extractPrimaryRole(authentication);
+        return ResponseEntity.ok(documentService.updateDocumentMetadata(documentId, request, email, role));
     }
 
     @PostMapping("/lot/{lotId}")

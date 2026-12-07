@@ -2,6 +2,7 @@ package com.exportrace.service;
 
 import com.exportrace.dto.AnnulDocumentRequestDTO;
 import com.exportrace.dto.LotDocumentDTO;
+import com.exportrace.dto.UpdateDocumentMetadataRequestDTO;
 import com.exportrace.entity.Document;
 import com.exportrace.entity.Lot;
 import com.exportrace.entity.LotStatus;
@@ -90,29 +91,87 @@ public class DocumentService {
      * Nunca reactiva ni sobrescribe versiones previamente anuladas (ANNULLED).
      */
     public LotDocumentDTO uploadDocumentFile(Long lotId, MultipartFile file, String tipo, String userEmail, String userRole) {
+        return uploadDocumentFile(lotId, file, tipo, userEmail, userRole, null, null, null, false);
+    }
+
+    /**
+     * Reutiliza el flujo único de carga versionada para soportar "Reemplazar archivo" con motivo obligatorio,
+     * control de concurrencia (expectedDocumentId + expectedLockVersion) y conservación íntegra del historial y SHA-256 previos.
+     */
+    public LotDocumentDTO uploadDocumentFile(
+            Long lotId,
+            MultipartFile file,
+            String tipo,
+            String userEmail,
+            String userRole,
+            String replacementReason,
+            Long expectedDocumentId,
+            Long expectedLockVersion,
+            boolean explicitReplace) {
+        String cleanReplaceReason = null;
+        if (explicitReplace || (replacementReason != null && !replacementReason.isBlank())) {
+            cleanReplaceReason = validateMandatoryJustification(replacementReason, "reemplazo");
+        }
+        final String finalReason = cleanReplaceReason;
         return lotConcurrencyLockRegistry.executeWithLotLock(lotId, () ->
-                txTemplate().execute(status -> uploadDocumentFileInternal(lotId, file, tipo, userEmail, userRole))
+                txTemplate().execute(status -> uploadDocumentFileInternal(
+                        lotId, file, tipo, userEmail, userRole, finalReason, expectedDocumentId, expectedLockVersion, explicitReplace))
         );
     }
 
-    private LotDocumentDTO uploadDocumentFileInternal(Long lotId, MultipartFile file, String tipo, String userEmail, String userRole) {
+    private LotDocumentDTO uploadDocumentFileInternal(
+            Long lotId,
+            MultipartFile file,
+            String tipo,
+            String userEmail,
+            String userRole,
+            String replacementReason,
+            Long expectedDocumentId,
+            Long expectedLockVersion,
+            boolean explicitReplace) {
         Lot lot = lotRepository.findById(lotId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Lote no encontrado con ID: " + lotId));
 
-        validateLotStateForDocumentMutation(lot, "adjuntar ni modificar documentos");
+        validateLotStateForDocumentMutation(lot, "adjuntar ni reemplazar documentos");
 
         String docType = tipo != null && !tipo.isBlank() ? tipo.trim().toUpperCase() : "DECLARACION_JURADA";
+        List<Document> existingVersions = documentRepository.findByLoteIdAndTipoOrderByVersionDesc(lotId, docType);
+        Document currentActive = existingVersions.stream()
+                .filter(Document::isOperationalActive)
+                .findFirst()
+                .orElse(null);
 
-        // 1. Guardar archivo físico validando Magic Bytes (%PDF-) y calculando SHA-256
+        if (explicitReplace) {
+            if (currentActive == null) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "CONFLICTO DE CONCURRENCIA: No existe una versión vigente (ACTIVE) de " + docType
+                                + " para reemplazar (pudo haber sido anulada por otro usuario). Cargue una nueva versión.");
+            }
+            if (expectedDocumentId != null && !expectedDocumentId.equals(currentActive.getId())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "CONFLICTO DE CONCURRENCIA: El documento ya fue reemplazado por una versión más reciente (v"
+                                + currentActive.getVersion() + "). Actualice el expediente antes de reintentar.");
+            }
+            if (expectedLockVersion != null && !expectedLockVersion.equals(currentActive.getLockVersion())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "CONFLICTO DE CONCURRENCIA: El documento fue modificado o reemplazado por otro usuario. Actualice el expediente antes de reintentar.");
+            }
+        }
+
+        // 1. Guardar archivo físico ANTES de mutar BD: si falla validación (%PDF-, tamaño o storage), se conserva intacto el estado anterior
         FileStorageService.StoredFile storedFile = fileStorageService.storeDocument(file, "documents/lot_" + lotId);
 
         // 2. Gestionar versionamiento inmutable sin alterar versiones ANNULLED ni reactivar previas
-        List<Document> existingVersions = documentRepository.findByLoteIdAndTipoOrderByVersionDesc(lotId, docType);
         int nextVersion = 1;
+        String previousVersionRef = null;
         if (!existingVersions.isEmpty()) {
             nextVersion = existingVersions.get(0).getVersion() + 1;
+            if (currentActive != null) {
+                previousVersionRef = "v" + currentActive.getVersion() + " (id=" + currentActive.getId()
+                        + ", sha256=" + (currentActive.getSha256() != null ? currentActive.getSha256() : "N/A") + ")";
+            }
             for (Document prev : existingVersions) {
-                if (!prev.isAnnulled()) {
+                if (!prev.isAnnulled() && prev.isOperationalActive()) {
                     prev.setActive(false);
                     prev.setDocumentStatus("SUPERSEDED");
                 }
@@ -120,7 +179,7 @@ public class DocumentService {
             documentRepository.saveAll(existingVersions);
         }
 
-        // 3. Crear entidad Document nueva en estado ACTIVE
+        // 3. Crear entidad Document nueva en estado ACTIVE (sin sobrescribir el archivo físico previo)
         Document doc = new Document();
         doc.setLote(lot);
         doc.setNombre(storedFile.originalFileName());
@@ -141,18 +200,135 @@ public class DocumentService {
         savedDoc = documentRepository.saveAndFlush(savedDoc);
 
         // 4. Auditoría forense inmutable
-        String auditAction = nextVersion > 1 ? "DOCUMENT_VERSION_CREATED" : "DOCUMENT_UPLOADED";
+        String actor = userEmail != null ? userEmail : "SYSTEM";
+        String actorRole = userRole != null ? userRole : "PRODUCCION";
+        String auditAction = explicitReplace ? "DOCUMENT_REPLACED"
+                : (nextVersion > 1 ? "DOCUMENT_VERSION_CREATED" : "DOCUMENT_UPLOADED");
+        String detail = explicitReplace
+                ? "Reemplazo controlado de " + docType + " en lote " + lot.getCodigo()
+                        + ": anterior " + (previousVersionRef != null ? previousVersionRef : "N/A")
+                        + " -> nueva v" + nextVersion + " ('" + savedDoc.getNombre() + "', SHA-256: " + storedFile.sha256()
+                        + "). Motivo: " + replacementReason
+                : "Documento " + docType + " v" + nextVersion + " cargado para lote " + lot.getCodigo()
+                        + " (SHA-256: " + storedFile.sha256() + ")"
+                        + (replacementReason != null ? ". Motivo: " + replacementReason : "");
+
         auditService.logAction(
+                null,
+                actor,
+                actorRole,
                 auditAction,
                 "DOCUMENTACION",
                 "Document",
                 savedDoc.getId().toString(),
-                "Documento " + docType + " v" + nextVersion + " cargado para lote " + lot.getCodigo() + " (SHA-256: " + storedFile.sha256() + ")",
-                userEmail != null ? userEmail : "SYSTEM",
-                userRole != null ? userRole : "PRODUCCION"
+                detail,
+                previousVersionRef,
+                "ACTIVE (v" + nextVersion + ")",
+                "EXITOSO",
+                null
         );
 
         return new LotDocumentDTO(savedDoc);
+    }
+
+    /**
+     * Edición restringida de metadatos no críticos de trazabilidad (solo nombre descriptivo .pdf).
+     * Nunca permite alterar tipo, versión, SHA-256, ruta física, estado documental ni autoría original.
+     */
+    public LotDocumentDTO updateDocumentMetadata(
+            Long documentId,
+            UpdateDocumentMetadataRequestDTO req,
+            String userEmail,
+            String userRole) {
+        String cleanReason = validateMandatoryJustification(req != null ? req.getReason() : null, "edición");
+        String cleanName = sanitizeDisplayFileName(req != null ? req.getName() : null);
+
+        Long lotId = documentRepository.findById(documentId)
+                .map(d -> d.getLote() != null ? d.getLote().getId() : null)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Documento no encontrado con ID: " + documentId));
+
+        return lotConcurrencyLockRegistry.executeWithLotLock(lotId, () ->
+                txTemplate().execute(status -> updateDocumentMetadataInternal(documentId, req, cleanName, cleanReason, userEmail, userRole))
+        );
+    }
+
+    private LotDocumentDTO updateDocumentMetadataInternal(
+            Long documentId,
+            UpdateDocumentMetadataRequestDTO req,
+            String cleanName,
+            String cleanReason,
+            String userEmail,
+            String userRole) {
+        Document doc = documentRepository.findById(documentId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Documento no encontrado con ID: " + documentId));
+
+        if (req != null && req.getExpectedLockVersion() != null
+                && !req.getExpectedLockVersion().equals(doc.getLockVersion())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "CONFLICTO DE CONCURRENCIA: El documento fue modificado por otro usuario. Actualice el expediente antes de editar.");
+        }
+
+        if (doc.isAnnulled()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "No se pueden editar metadatos de un documento ANULADO.");
+        }
+        if (!doc.isOperationalActive()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Solo se pueden editar metadatos permitidos de la versión vigente (ACTIVE).");
+        }
+
+        Lot lot = lotRepository.findById(doc.getLote().getId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Lote asociado no encontrado."));
+        validateLotStateForDocumentMutation(lot, "editar metadatos de documentos");
+
+        String oldName = doc.getNombre();
+        doc.setNombre(cleanName);
+        Document saved;
+        try {
+            saved = documentRepository.saveAndFlush(doc);
+        } catch (ObjectOptimisticLockingFailureException | OptimisticLockException ex) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "CONFLICTO DE CONCURRENCIA: El documento fue modificado simultáneamente por otro usuario.");
+        }
+
+        String actor = userEmail != null && !userEmail.isBlank() ? userEmail.trim() : "sistema@exportrace.pe";
+        String actorRole = userRole != null && !userRole.isBlank() ? userRole.trim().toUpperCase().replace("ROLE_", "") : "PRODUCCION";
+
+        auditService.logAction(
+                null,
+                actor,
+                actorRole,
+                "DOCUMENT_METADATA_UPDATED",
+                "DOCUMENTACION",
+                "Document",
+                saved.getId().toString(),
+                "Actualización de nombre descriptivo en documento " + saved.getTipo() + " v" + saved.getVersion()
+                        + " del lote " + lot.getCodigo() + " (SHA-256 intacto: " + saved.getSha256()
+                        + "). Motivo: " + cleanReason,
+                oldName,
+                cleanName,
+                "EXITOSO",
+                null
+        );
+
+        return new LotDocumentDTO(saved);
+    }
+
+    private String sanitizeDisplayFileName(String rawName) {
+        if (rawName == null || rawName.trim().isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "El nombre descriptivo del documento es obligatorio.");
+        }
+        String clean = rawName.trim().replaceAll("[\\\\/:*?\"<>|\\r\\n\\t]+", "_").replaceAll("\\s+", " ");
+        if (clean.contains("..")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "El nombre del documento contiene secuencias no permitidas.");
+        }
+        if (!clean.toLowerCase().endsWith(".pdf")) {
+            clean = clean + ".pdf";
+        }
+        if (clean.length() < 5 || clean.length() > 180) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "El nombre del documento debe tener entre 5 y 180 caracteres.");
+        }
+        return clean;
     }
 
     /**
@@ -334,18 +510,22 @@ public class DocumentService {
     }
 
     private String validateAnnulmentReason(String rawReason) {
+        return validateMandatoryJustification(rawReason, "anulación");
+    }
+
+    private String validateMandatoryJustification(String rawReason, String actionLabel) {
         if (rawReason == null || rawReason.trim().isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "El motivo de anulación es obligatorio y debe explicar claramente el error detectado.");
+                    "El motivo de " + actionLabel + " es obligatorio y debe explicar claramente el cambio.");
         }
         String clean = rawReason.trim().replaceAll("\\s+", " ");
         if (clean.length() < 15) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "El motivo de anulación debe tener al menos 15 caracteres descriptivos.");
+                    "El motivo de " + actionLabel + " debe tener al menos 15 caracteres descriptivos.");
         }
         if (clean.length() > 500) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "El motivo de anulación no puede superar los 500 caracteres.");
+                    "El motivo de " + actionLabel + " no puede superar los 500 caracteres.");
         }
         String[] words = clean.split(" ");
         long meaningfulWords = java.util.Arrays.stream(words)
@@ -359,7 +539,7 @@ public class DocumentService {
         }
         if (meaningfulWords < 2 || distinctAlnum.size() < 4) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "El motivo de anulación debe contener una justificación descriptiva real (no caracteres repetitivos o vacíos).");
+                    "El motivo de " + actionLabel + " debe contener una justificación descriptiva real (no caracteres repetitivos o vacíos).");
         }
         return clean;
     }
