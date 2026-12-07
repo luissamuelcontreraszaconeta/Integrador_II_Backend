@@ -43,6 +43,9 @@ public class LotService {
     private DocumentRepository documentRepository;
 
     @Autowired
+    private DocumentService documentService;
+
+    @Autowired
     private SanitaryCertificationRepository certificationRepository;
 
     @Autowired
@@ -108,9 +111,10 @@ public class LotService {
         Dispatch dispatch = dispatchRepository.findByLoteId(lot.getId()).orElse(null);
         List<ColdChainRecord> coldRecords = coldChainRepository.findByLoteIdOrderByFechaHoraDesc(lot.getId());
         ColdChainSummaryDTO coldSummary = coldChainService.evaluateColdChainSummary(lot);
-        int docCount = documentRepository.findByLoteId(lot.getId()).size();
+        List<Document> lotDocs = documentRepository.findByLoteId(lot.getId());
+        int operationalP0DocCount = documentService.hasCompleteActiveP0DocumentMetadata(lotDocs) ? 2 : 0;
 
-        return new PublicTraceabilityDTO(lot, qa, cert, dispatch, coldRecords, coldSummary, docCount);
+        return new PublicTraceabilityDTO(lot, qa, cert, dispatch, coldRecords, coldSummary, operationalP0DocCount);
     }
 
     @Transactional
@@ -502,14 +506,11 @@ public class LotService {
             dto.setDispatchInfo(dispMap);
         }
 
-        // Compute Validation & Timeline from current relational state (single source of truth: coldSummary)
-        List<Document> activeDocs = docList.stream()
-                .filter(d -> !Boolean.FALSE.equals(d.getActive()))
-                .toList();
+        // Compute Validation & Timeline from current relational state (single source of truth: coldSummary & active P0 docs)
         boolean hasProd = dto.getProduction() != null && dto.getProduction().getQuantity() != null && dto.getProduction().getQuantity() > 0;
         boolean hasQaConforme = dto.getQa() != null && "CONFORME".equalsIgnoreCase(dto.getQa().getOrganolepticResult());
         boolean hasColdOk = coldSummary.isCompliant();
-        boolean hasDocs = !activeDocs.isEmpty();
+        boolean hasDocs = documentService.hasCompleteActiveP0DocumentMetadata(docList);
         boolean isAllPass = hasProd && hasQaConforme && hasColdOk && hasDocs;
 
         Double optMax = coldSummary.getThermalProfile() != null && coldSummary.getThermalProfile().getOptimalMax() != null

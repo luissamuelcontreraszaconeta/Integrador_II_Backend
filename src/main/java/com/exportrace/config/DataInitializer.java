@@ -120,6 +120,7 @@ public class DataInitializer implements CommandLineRunner {
         allPerms.add(getOrCreatePermission("LOTS_VIEW", "Ver Lotes", "Permite visualizar el catálogo y detalle de lotes", modLots));
         allPerms.add(getOrCreatePermission("LOTS_CREATE", "Crear Lotes", "Permite registrar nuevos lotes de materia prima", modLots));
         allPerms.add(getOrCreatePermission("LOTS_UPDATE", "Editar Lotes", "Permite actualizar información de lotes", modLots));
+        allPerms.add(getOrCreatePermission("DOCUMENT_ANNUL", "Anular Documentos", "Permite anular lógicamente documentos cargados por equivocación con motivo obligatorio y auditoría", modLots));
 
         // QA & Calidad
         allPerms.add(getOrCreatePermission("QUALITY_VIEW", "Ver Calidad", "Permite consultar dictámenes de calidad e inspecciones", modQuality));
@@ -149,11 +150,11 @@ public class DataInitializer implements CommandLineRunner {
         Role logRole = getOrCreateRole("LOGISTICA", "Gestión de cert. SANIPES y despachos");
         Role gerRole = getOrCreateRole("GERENCIA", "Auditoría, trazabilidad y supervisión general");
 
-        // Set default permissions per role
+        // Set default permissions per role (mínimo privilegio para DOCUMENT_ANNUL: SUPERADMIN, ADMINISTRADOR, QA)
         setRolePermissions(superAdminRole, allPerms); // SuperAdmin gets everything
-        setRolePermissions(adminRole, findPermissions(allPerms, "USERS_VIEW", "USERS_CREATE", "USERS_UPDATE", "USERS_DISABLE", "USERS_RESET_PASSWORD", "ROLES_VIEW", "ROLES_MANAGE", "LOTS_VIEW", "QUALITY_VIEW", "COLD_CHAIN_VIEW", "LOGISTICS_VIEW", "CERTIFICATION_VIEW", "DISPATCH_VIEW", "EXECUTIVE_DASHBOARD_VIEW", "ADMIN_DASHBOARD_VIEW", "AUDIT_VIEW"));
+        setRolePermissions(adminRole, findPermissions(allPerms, "USERS_VIEW", "USERS_CREATE", "USERS_UPDATE", "USERS_DISABLE", "USERS_RESET_PASSWORD", "ROLES_VIEW", "ROLES_MANAGE", "LOTS_VIEW", "DOCUMENT_ANNUL", "QUALITY_VIEW", "COLD_CHAIN_VIEW", "LOGISTICS_VIEW", "CERTIFICATION_VIEW", "DISPATCH_VIEW", "EXECUTIVE_DASHBOARD_VIEW", "ADMIN_DASHBOARD_VIEW", "AUDIT_VIEW"));
         setRolePermissions(prodRole, findPermissions(allPerms, "LOTS_VIEW", "LOTS_CREATE", "LOTS_UPDATE", "QUALITY_VIEW"));
-        setRolePermissions(qaRole, findPermissions(allPerms, "LOTS_VIEW", "QUALITY_VIEW", "QUALITY_MANAGE", "COLD_CHAIN_VIEW", "COLD_CHAIN_MANAGE", "CERTIFICATION_VIEW"));
+        setRolePermissions(qaRole, findPermissions(allPerms, "LOTS_VIEW", "DOCUMENT_ANNUL", "QUALITY_VIEW", "QUALITY_MANAGE", "COLD_CHAIN_VIEW", "COLD_CHAIN_MANAGE", "CERTIFICATION_VIEW"));
         setRolePermissions(logRole, findPermissions(allPerms, "LOTS_VIEW", "COLD_CHAIN_VIEW", "LOGISTICS_VIEW", "LOGISTICS_MANAGE", "CERTIFICATION_VIEW", "CERTIFICATION_MANAGE", "DISPATCH_VIEW", "DISPATCH_MANAGE"));
         setRolePermissions(gerRole, findPermissions(allPerms, "LOTS_VIEW", "QUALITY_VIEW", "COLD_CHAIN_VIEW", "LOGISTICS_VIEW", "CERTIFICATION_VIEW", "DISPATCH_VIEW", "EXECUTIVE_DASHBOARD_VIEW", "AUDIT_VIEW"));
 

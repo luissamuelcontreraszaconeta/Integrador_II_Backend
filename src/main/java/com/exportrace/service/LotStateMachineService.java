@@ -222,6 +222,9 @@ public class LotStateMachineService {
         LotStatus current = LotStatus.fromString(lot.getEstado());
         if (current != LotStatus.IN_CERTIFICATION && current != LotStatus.CERTIFIED) {
             validateCanStartCertification(lot);
+        } else {
+            // Revalidación P0 estricta ante anulaciones documentales concurrentes antes de aprobar certificación
+            documentService.validateRequiredCertificationDocuments(lot);
         }
     }
 
@@ -250,6 +253,9 @@ public class LotStateMachineService {
                             ? coldSummary.getBlockingReason()
                             : "Cadena de frío no conforme."));
         }
+
+        // OBS-RC4-01: Confirmar que los documentos P0 obligatorios siguen activos e íntegros
+        documentService.validateRequiredCertificationDocuments(lot);
     }
 
     public void validateCanBeDispatched(Lot lot) {
@@ -276,6 +282,9 @@ public class LotStateMachineService {
                             ? coldSummary.getBlockingReason()
                             : "Cadena de frío no conforme."));
         }
+
+        // OBS-RC4-01: Confirmar que los documentos P0 obligatorios siguen activos e íntegros
+        documentService.validateRequiredCertificationDocuments(lot);
     }
 
     private void validateCanCancel(LotStatus current, Lot lot) {

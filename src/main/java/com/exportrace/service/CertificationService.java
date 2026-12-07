@@ -8,7 +8,8 @@ import com.exportrace.repository.SanitaryCertificationRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
@@ -26,6 +27,16 @@ public class CertificationService {
     @Autowired
     private LotStateMachineService stateMachineService;
 
+    @Autowired
+    private LotConcurrencyLockRegistry lotConcurrencyLockRegistry;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
+    private TransactionTemplate txTemplate() {
+        return new TransactionTemplate(transactionManager);
+    }
+
     public List<SanitaryCertification> getAllCertifications() {
         return certificationRepository.findAll();
     }
@@ -34,12 +45,17 @@ public class CertificationService {
         return certificationRepository.findByLoteId(lotId).orElse(null);
     }
 
-    @Transactional
     public SanitaryCertification requestCertification(Long lotId, String userEmail) {
+        return lotConcurrencyLockRegistry.executeWithLotLock(lotId, () ->
+                txTemplate().execute(status -> requestCertificationInternal(lotId, userEmail))
+        );
+    }
+
+    private SanitaryCertification requestCertificationInternal(Long lotId, String userEmail) {
         Lot lot = lotRepository.findById(lotId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Lote no encontrado con ID: " + lotId));
 
-        // P0 GATEWAY CHECK: Validate QA status and Cold Chain before initiating SANIPES request
+        // P0 GATEWAY CHECK: Validate QA status, Cold Chain & active P0 Documents before initiating SANIPES request
         stateMachineService.validateCanStartCertification(lot);
 
         SanitaryCertification cert = certificationRepository.findByLoteId(lotId)
@@ -55,22 +71,26 @@ public class CertificationService {
 
         SanitaryCertification saved = certificationRepository.save(cert);
 
-        // Execute state machine transition
         stateMachineService.transition(lot, LotStatus.IN_CERTIFICATION, userEmail, "LOGISTICA",
                 "Solicitud de Certificación Sanitaria tramitada ante SANIPES. Expediente: " + cert.getNumeroCertificado());
 
         return saved;
     }
 
-    @Transactional
     public SanitaryCertification approveCertification(Long lotId, String certNumber, String userEmail) {
+        return lotConcurrencyLockRegistry.executeWithLotLock(lotId, () ->
+                txTemplate().execute(status -> approveCertificationInternal(lotId, certNumber, userEmail))
+        );
+    }
+
+    private SanitaryCertification approveCertificationInternal(Long lotId, String certNumber, String userEmail) {
         Lot lot = lotRepository.findById(lotId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Lote no encontrado con ID: " + lotId));
 
         SanitaryCertification cert = certificationRepository.findByLoteId(lotId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "No existe trámite de certificación iniciado para este lote"));
 
-        // P0 GATEWAY CHECK
+        // P0 GATEWAY CHECK (incluye revalidación de documentos P0 activos contra anulaciones concurrentes)
         stateMachineService.validateCanBeCertified(lot);
 
         cert.setEstado("APROBADO");
@@ -81,19 +101,22 @@ public class CertificationService {
 
         SanitaryCertification saved = certificationRepository.save(cert);
 
-        // Execute transition to CERTIFIED
         stateMachineService.transition(lot, LotStatus.CERTIFIED, userEmail, "LOGISTICA",
                 "Certificado Sanitario APROBADO por SANIPES: " + cert.getNumeroCertificado());
 
         return saved;
     }
 
-    @Transactional
     public Lot enableForDispatch(Long lotId, String userEmail) {
+        return lotConcurrencyLockRegistry.executeWithLotLock(lotId, () ->
+                txTemplate().execute(status -> enableForDispatchInternal(lotId, userEmail))
+        );
+    }
+
+    private Lot enableForDispatchInternal(Long lotId, String userEmail) {
         Lot lot = lotRepository.findById(lotId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Lote no encontrado con ID: " + lotId));
 
-        // P0 GATEWAY CHECK: Must be CERTIFIED with APROBADO sanitary cert
         stateMachineService.validateCanBeReadyForDispatch(lot);
 
         return stateMachineService.transition(lot, LotStatus.READY_FOR_DISPATCH, userEmail, "LOGISTICA",

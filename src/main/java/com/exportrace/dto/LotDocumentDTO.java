@@ -19,6 +19,13 @@ public class LotDocumentDTO {
     private boolean hasPhysicalFile;
     private String availabilityStatus; // AVAILABLE | UNAVAILABLE | UNCHECKED | STORAGE_UNAVAILABLE
     private String integrityStatus;    // VERIFIED | UNCHECKED | COMPROMISED | UNAVAILABLE | STORAGE_UNAVAILABLE
+    private String documentStatus;     // ACTIVE | SUPERSEDED | ANNULLED
+    private String annulledReason;
+    private String annulledBy;
+    private String annulledRole;
+    private String annulledAt;
+    private Long lockVersion;
+    private boolean operationalDownloadAllowed;
 
     public LotDocumentDTO() {}
 
@@ -32,16 +39,24 @@ public class LotDocumentDTO {
             this.fileUrl = doc.getUrl();
             this.version = doc.getVersion() != null ? doc.getVersion() : 1;
             this.sha256 = doc.getSha256();
-            this.active = doc.getActive() != null ? doc.getActive() : true;
+            this.documentStatus = doc.getResolvedDocumentStatus();
+            this.active = doc.isOperationalActive();
+            this.annulledReason = doc.getAnnulledReason();
+            this.annulledBy = doc.getAnnulledBy();
+            this.annulledRole = doc.getAnnulledRole();
+            this.annulledAt = doc.getAnnulledAt() != null ? doc.getAnnulledAt().toString() : null;
+            this.lockVersion = doc.getLockVersion() != null ? doc.getLockVersion() : 0L;
             this.mimeType = doc.getMimeType();
             boolean hasPath = doc.getFilePath() != null && !doc.getFilePath().trim().isEmpty();
             boolean hasSize = doc.getFileSize() != null && doc.getFileSize() > 0;
             this.hasPhysicalFile = hasPath && hasSize;
+            // Estado físico/integridad independiente del estado documental (ACTIVE/SUPERSEDED/ANNULLED)
             this.availabilityStatus = this.hasPhysicalFile ? "UNCHECKED" : "UNAVAILABLE";
             this.integrityStatus = !this.hasPhysicalFile
                     ? "UNAVAILABLE"
                     : (this.sha256 != null && !this.sha256.trim().isEmpty() ? "UNCHECKED" : "UNAVAILABLE");
-            this.downloadUrl = (doc.getId() != null && this.hasPhysicalFile)
+            this.operationalDownloadAllowed = !doc.isAnnulled() && this.hasPhysicalFile;
+            this.downloadUrl = (doc.getId() != null && this.operationalDownloadAllowed)
                     ? "/api/documents/" + doc.getId() + "/download"
                     : null;
             if (doc.getFileSize() != null && doc.getFileSize() > 0) {
@@ -106,4 +121,25 @@ public class LotDocumentDTO {
 
     public String getIntegrityStatus() { return integrityStatus; }
     public void setIntegrityStatus(String integrityStatus) { this.integrityStatus = integrityStatus; }
+
+    public String getDocumentStatus() { return documentStatus; }
+    public void setDocumentStatus(String documentStatus) { this.documentStatus = documentStatus; }
+
+    public String getAnnulledReason() { return annulledReason; }
+    public void setAnnulledReason(String annulledReason) { this.annulledReason = annulledReason; }
+
+    public String getAnnulledBy() { return annulledBy; }
+    public void setAnnulledBy(String annulledBy) { this.annulledBy = annulledBy; }
+
+    public String getAnnulledRole() { return annulledRole; }
+    public void setAnnulledRole(String annulledRole) { this.annulledRole = annulledRole; }
+
+    public String getAnnulledAt() { return annulledAt; }
+    public void setAnnulledAt(String annulledAt) { this.annulledAt = annulledAt; }
+
+    public Long getLockVersion() { return lockVersion; }
+    public void setLockVersion(Long lockVersion) { this.lockVersion = lockVersion; }
+
+    public boolean isOperationalDownloadAllowed() { return operationalDownloadAllowed; }
+    public void setOperationalDownloadAllowed(boolean operationalDownloadAllowed) { this.operationalDownloadAllowed = operationalDownloadAllowed; }
 }

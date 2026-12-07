@@ -1,21 +1,30 @@
 package com.exportrace.service;
 
+import com.exportrace.dto.AnnulDocumentRequestDTO;
 import com.exportrace.dto.LotDocumentDTO;
 import com.exportrace.entity.Document;
 import com.exportrace.entity.Lot;
 import com.exportrace.entity.LotStatus;
+import com.exportrace.entity.SanitaryCertification;
 import com.exportrace.repository.DocumentRepository;
 import com.exportrace.repository.LotRepository;
+import com.exportrace.repository.SanitaryCertificationRepository;
+import jakarta.persistence.OptimisticLockException;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpStatus;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 @Service
 public class DocumentService {
@@ -36,10 +45,27 @@ public class DocumentService {
     private LotRepository lotRepository;
 
     @Autowired
+    private SanitaryCertificationRepository sanitaryCertificationRepository;
+
+    @Autowired
     private FileStorageService fileStorageService;
 
     @Autowired
     private AuditService auditService;
+
+    @Autowired
+    private LotConcurrencyLockRegistry lotConcurrencyLockRegistry;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
+    @Autowired
+    @Lazy
+    private LotStateMachineService lotStateMachineService;
+
+    private TransactionTemplate txTemplate() {
+        return new TransactionTemplate(transactionManager);
+    }
 
     public List<LotDocumentDTO> getDocumentsByLotId(Long lotId) {
         return documentRepository.findByLoteIdOrderByFechaSubidaDesc(lotId).stream()
@@ -49,6 +75,7 @@ public class DocumentService {
 
     public List<LotDocumentDTO> getActiveDocumentsByLotId(Long lotId) {
         return documentRepository.findByLoteIdAndActiveTrue(lotId).stream()
+                .filter(Document::isOperationalActive)
                 .map(LotDocumentDTO::new)
                 .toList();
     }
@@ -59,33 +86,41 @@ public class DocumentService {
     }
 
     /**
-     * Carga y versionamiento seguro de documentos PDF con validación de magic bytes (RF-27, BR-P0-003, CASO 10, CASO 11)
+     * Carga y versionamiento seguro de documentos PDF con validación de magic bytes (RF-27, BR-P0-003, OBS-RC4-01).
+     * Nunca reactiva ni sobrescribe versiones previamente anuladas (ANNULLED).
      */
-    @Transactional
     public LotDocumentDTO uploadDocumentFile(Long lotId, MultipartFile file, String tipo, String userEmail, String userRole) {
+        return lotConcurrencyLockRegistry.executeWithLotLock(lotId, () ->
+                txTemplate().execute(status -> uploadDocumentFileInternal(lotId, file, tipo, userEmail, userRole))
+        );
+    }
+
+    private LotDocumentDTO uploadDocumentFileInternal(Long lotId, MultipartFile file, String tipo, String userEmail, String userRole) {
         Lot lot = lotRepository.findById(lotId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Lote no encontrado con ID: " + lotId));
 
-        validateLotStateForDocumentUpload(lot);
+        validateLotStateForDocumentMutation(lot, "adjuntar ni modificar documentos");
 
         String docType = tipo != null && !tipo.isBlank() ? tipo.trim().toUpperCase() : "DECLARACION_JURADA";
 
         // 1. Guardar archivo físico validando Magic Bytes (%PDF-) y calculando SHA-256
         FileStorageService.StoredFile storedFile = fileStorageService.storeDocument(file, "documents/lot_" + lotId);
 
-        // 2. Gestionar versionamiento inmutable
+        // 2. Gestionar versionamiento inmutable sin alterar versiones ANNULLED ni reactivar previas
         List<Document> existingVersions = documentRepository.findByLoteIdAndTipoOrderByVersionDesc(lotId, docType);
         int nextVersion = 1;
         if (!existingVersions.isEmpty()) {
             nextVersion = existingVersions.get(0).getVersion() + 1;
-            // Archivar versiones previas sin borrarlas
             for (Document prev : existingVersions) {
-                prev.setActive(false);
+                if (!prev.isAnnulled()) {
+                    prev.setActive(false);
+                    prev.setDocumentStatus("SUPERSEDED");
+                }
             }
             documentRepository.saveAll(existingVersions);
         }
 
-        // 3. Crear entidad Document
+        // 3. Crear entidad Document nueva en estado ACTIVE
         Document doc = new Document();
         doc.setLote(lot);
         doc.setNombre(storedFile.originalFileName());
@@ -97,12 +132,13 @@ public class DocumentService {
         doc.setFilePath(storedFile.relativeStoragePath());
         doc.setUrl("/api/documents/download/" + storedFile.storedFileName());
         doc.setActive(true);
+        doc.setDocumentStatus("ACTIVE");
         doc.setSubidoPor(userEmail != null ? userEmail : "sistema@exportrace.pe");
         doc.setFechaSubida(LocalDateTime.now());
 
-        Document savedDoc = documentRepository.save(doc);
+        Document savedDoc = documentRepository.saveAndFlush(doc);
         savedDoc.setUrl("/api/documents/" + savedDoc.getId() + "/download");
-        savedDoc = documentRepository.save(savedDoc);
+        savedDoc = documentRepository.saveAndFlush(savedDoc);
 
         // 4. Auditoría forense inmutable
         String auditAction = nextVersion > 1 ? "DOCUMENT_VERSION_CREATED" : "DOCUMENT_UPLOADED";
@@ -120,14 +156,20 @@ public class DocumentService {
     }
 
     /**
-     * Carga de metadata de documento (compatibilidad REST y fixtures)
+     * Carga de metadata de documento (compatibilidad REST y fixtures).
+     * Siempre crea una nueva versión (v+1); nunca reactiva una versión anulada.
      */
-    @Transactional
     public LotDocumentDTO uploadDocumentMetadata(Long lotId, Document docReq, String userEmail, String userRole) {
+        return lotConcurrencyLockRegistry.executeWithLotLock(lotId, () ->
+                txTemplate().execute(status -> uploadDocumentMetadataInternal(lotId, docReq, userEmail, userRole))
+        );
+    }
+
+    private LotDocumentDTO uploadDocumentMetadataInternal(Long lotId, Document docReq, String userEmail, String userRole) {
         Lot lot = lotRepository.findById(lotId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Lote no encontrado con ID: " + lotId));
 
-        validateLotStateForDocumentUpload(lot);
+        validateLotStateForDocumentMutation(lot, "adjuntar ni modificar documentos");
 
         String docType = docReq.getTipo() != null && !docReq.getTipo().isBlank() ? docReq.getTipo().trim().toUpperCase() : "DECLARACION_JURADA";
 
@@ -136,7 +178,10 @@ public class DocumentService {
         if (!existingVersions.isEmpty()) {
             nextVersion = existingVersions.get(0).getVersion() + 1;
             for (Document prev : existingVersions) {
-                prev.setActive(false);
+                if (!prev.isAnnulled()) {
+                    prev.setActive(false);
+                    prev.setDocumentStatus("SUPERSEDED");
+                }
             }
             documentRepository.saveAll(existingVersions);
         }
@@ -151,6 +196,7 @@ public class DocumentService {
         doc.setMimeType("application/pdf");
         doc.setFileSize(docReq.getFileSize() != null ? docReq.getFileSize() : 2500000L);
         doc.setActive(true);
+        doc.setDocumentStatus("ACTIVE");
         doc.setSubidoPor(userEmail != null ? userEmail : (docReq.getSubidoPor() != null ? docReq.getSubidoPor() : "sistema@exportrace.pe"));
         doc.setFechaSubida(LocalDateTime.now());
 
@@ -170,11 +216,160 @@ public class DocumentService {
         return new LotDocumentDTO(savedDoc);
     }
 
+    /**
+     * Anulación lógica documental (OBS-RC4-01 / Bloque A2):
+     * - No elimina objetos físicos de Cloudflare R2 ni altera hashes históricos (sha256).
+     * - Exige motivo obligatorio validado en longitud y contenido.
+     * - Protege lotes certificados, aprobados por SANIPES o despachados (HTTP 409).
+     * - Serializa concurrencia con carga, certificación y despacho mediante LotConcurrencyLockRegistry + @Version.
+     * - Reevalúa elegibilidad del lote en máquina de estados cuando se anula un documento P0 obligatorio.
+     */
+    public LotDocumentDTO annulDocument(Long documentId, AnnulDocumentRequestDTO req, String userEmail, String userRole) {
+        String cleanReason = validateAnnulmentReason(req != null ? req.getReason() : null);
+
+        Long lotId = documentRepository.findById(documentId)
+                .map(d -> d.getLote() != null ? d.getLote().getId() : null)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Documento no encontrado con ID: " + documentId));
+
+        return lotConcurrencyLockRegistry.executeWithLotLock(lotId, () ->
+                txTemplate().execute(status -> annulDocumentInternal(documentId, req, cleanReason, userEmail, userRole))
+        );
+    }
+
+    private LotDocumentDTO annulDocumentInternal(
+            Long documentId,
+            AnnulDocumentRequestDTO req,
+            String cleanReason,
+            String userEmail,
+            String userRole) {
+
+        Document doc = documentRepository.findById(documentId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Documento no encontrado con ID: " + documentId));
+
+        if (req != null && req.getExpectedLockVersion() != null
+                && !req.getExpectedLockVersion().equals(doc.getLockVersion())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "CONFLICTO DE CONCURRENCIA: El documento fue modificado por otro usuario. Actualice el expediente antes de intentar anularlo.");
+        }
+
+        if (doc.isAnnulled()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "El documento '" + doc.getNombre() + "' (v" + doc.getVersion() + ") ya se encuentra ANULADO.");
+        }
+
+        if (!doc.isOperationalActive()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Solo se pueden anular lógicamente documentos vigentes (ACTIVE). La versión v" + doc.getVersion()
+                            + " ya fue reemplazada (SUPERSEDED) y permanece en el historial inmutable.");
+        }
+
+        Lot lot = lotRepository.findById(doc.getLote().getId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Lote asociado no encontrado."));
+
+        // Protección estricta de lotes certificados, con SANIPES aprobado o despachados (A2-08, A2-09)
+        validateLotStateForDocumentMutation(lot, "anular documentos");
+
+        String actor = (userEmail != null && !userEmail.isBlank()) ? userEmail.trim() : "sistema@exportrace.pe";
+        String actorRole = (userRole != null && !userRole.isBlank()) ? userRole.trim().toUpperCase().replace("ROLE_", "") : "QA";
+        LocalDateTime now = LocalDateTime.now();
+
+        doc.setActive(false);
+        doc.setDocumentStatus("ANNULLED");
+        doc.setAnnulledReason(cleanReason);
+        doc.setAnnulledBy(actor);
+        doc.setAnnulledRole(actorRole);
+        doc.setAnnulledAt(now);
+
+        Document saved;
+        try {
+            saved = documentRepository.saveAndFlush(doc);
+        } catch (ObjectOptimisticLockingFailureException | OptimisticLockException ex) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "CONFLICTO DE CONCURRENCIA: El documento fue anulado o modificado simultáneamente por otro usuario.");
+        }
+
+        // Auditoría forense inmutable (conserva nombre, tipo, versión, SHA-256 original, actor, fecha y motivo)
+        auditService.logAction(
+                null,
+                actor,
+                actorRole,
+                "DOCUMENT_ANNULLED",
+                "DOCUMENTACION",
+                "Document",
+                saved.getId().toString(),
+                "Anulación lógica del documento " + saved.getTipo() + " v" + saved.getVersion()
+                        + " ('" + saved.getNombre() + "') en lote " + lot.getCodigo()
+                        + ". SHA-256 histórico preservado: " + (saved.getSha256() != null ? saved.getSha256() : "N/A")
+                        + ". Motivo: " + cleanReason,
+                "ACTIVE (v" + saved.getVersion() + ")",
+                "ANNULLED",
+                "EXITOSO",
+                null
+        );
+
+        // Reevaluación de elegibilidad del lote si se anuló un documento P0 obligatorio
+        boolean isMandatoryType = REQUIRED_CERTIFICATION_DOC_TYPES.stream()
+                .anyMatch(t -> t.equalsIgnoreCase(saved.getTipo()));
+        if (isMandatoryType) {
+            boolean hasAnotherActiveOfSameType = documentRepository.findByLoteId(lot.getId()).stream()
+                    .filter(d -> !d.getId().equals(saved.getId()))
+                    .filter(Document::isOperationalActive)
+                    .anyMatch(d -> saved.getTipo().equalsIgnoreCase(d.getTipo()));
+
+            LotStatus lotStatus = LotStatus.fromString(lot.getEstado());
+            if (!hasAnotherActiveOfSameType
+                    && (lotStatus == LotStatus.READY_FOR_CERTIFICATION || lotStatus == LotStatus.IN_CERTIFICATION)) {
+                lotStateMachineService.transition(
+                        lot,
+                        LotStatus.OBSERVED,
+                        actor,
+                        actorRole,
+                        "Reevaluación automática P0: anulación lógica de documento obligatorio "
+                                + saved.getTipo() + " v" + saved.getVersion() + ". Motivo: " + cleanReason
+                );
+            }
+        }
+
+        return new LotDocumentDTO(saved);
+    }
+
+    private String validateAnnulmentReason(String rawReason) {
+        if (rawReason == null || rawReason.trim().isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "El motivo de anulación es obligatorio y debe explicar claramente el error detectado.");
+        }
+        String clean = rawReason.trim().replaceAll("\\s+", " ");
+        if (clean.length() < 15) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "El motivo de anulación debe tener al menos 15 caracteres descriptivos.");
+        }
+        if (clean.length() > 500) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "El motivo de anulación no puede superar los 500 caracteres.");
+        }
+        String[] words = clean.split(" ");
+        long meaningfulWords = java.util.Arrays.stream(words)
+                .filter(w -> w.matches(".*[\\p{L}\\p{N}].*"))
+                .count();
+        Set<Character> distinctAlnum = new HashSet<>();
+        for (char c : clean.toLowerCase().toCharArray()) {
+            if (Character.isLetterOrDigit(c)) {
+                distinctAlnum.add(c);
+            }
+        }
+        if (meaningfulWords < 2 || distinctAlnum.size() < 4) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "El motivo de anulación debe contener una justificación descriptiva real (no caracteres repetitivos o vacíos).");
+        }
+        return clean;
+    }
+
     public record DocumentDownload(Document document, Resource resource, String integrityStatus) {}
 
     public record DocumentVerificationResult(
             Long documentId,
             String name,
+            String documentStatus,
             String availabilityStatus,
             String integrityStatus,
             String registeredSha256,
@@ -184,6 +379,19 @@ public class DocumentService {
 
     public DocumentDownload downloadDocumentById(Long documentId) {
         Document doc = getDocumentById(documentId);
+        if (doc.isAnnulled()) {
+            auditService.logAction(
+                    "DOCUMENT_ANNULLED_DOWNLOAD_BLOCKED",
+                    "DOCUMENTACION",
+                    "Document",
+                    doc.getId().toString(),
+                    "Intento de descarga operativa bloqueado sobre documento ANULADO " + doc.getTipo() + " v" + doc.getVersion() + " ('" + doc.getNombre() + "').",
+                    "SYSTEM",
+                    "SYSTEM"
+            );
+            throw new ResponseStatusException(HttpStatus.GONE,
+                    "Descarga operativa denegada: el documento '" + doc.getNombre() + "' (v" + doc.getVersion() + ") fue ANULADO lógicamente.");
+        }
         if (doc.getFilePath() == null || doc.getFilePath().trim().isEmpty()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND,
                     "El documento '" + doc.getNombre() + "' no tiene un archivo físico disponible para descarga.");
@@ -211,14 +419,16 @@ public class DocumentService {
 
     /**
      * Verificación bajo demanda (1 documento) de disponibilidad física e integridad SHA-256.
-     * Evita consultas masivas a almacenamiento externo durante el listado del lote (OBS-RC3-01).
+     * Mantiene el estado documental (ACTIVE/SUPERSEDED/ANNULLED) estrictamente separado de la
+     * disponibilidad física e integridad del archivo (OBS-RC3-01 / OBS-RC4-01).
      */
     public DocumentVerificationResult verifyDocument(Long documentId) {
         Document doc = getDocumentById(documentId);
+        String docStatus = doc.getResolvedDocumentStatus();
         String registeredSha = doc.getSha256();
         if (doc.getFilePath() == null || doc.getFilePath().trim().isEmpty()) {
             return new DocumentVerificationResult(
-                    doc.getId(), doc.getNombre(),
+                    doc.getId(), doc.getNombre(), docStatus,
                     "UNAVAILABLE", "UNAVAILABLE",
                     registeredSha, null,
                     "Registro documental histórico sin archivo físico asociado."
@@ -231,7 +441,7 @@ public class DocumentService {
         } catch (ResponseStatusException rse) {
             if (rse.getStatusCode().value() == 404) {
                 return new DocumentVerificationResult(
-                        doc.getId(), doc.getNombre(),
+                        doc.getId(), doc.getNombre(), docStatus,
                         "UNAVAILABLE", "UNAVAILABLE",
                         registeredSha, null,
                         "El archivo físico no existe en almacenamiento persistente. Puede regularizarlo cargando una nueva versión."
@@ -239,7 +449,7 @@ public class DocumentService {
             }
             if (rse.getStatusCode().value() == 503) {
                 return new DocumentVerificationResult(
-                        doc.getId(), doc.getNombre(),
+                        doc.getId(), doc.getNombre(), docStatus,
                         "STORAGE_UNAVAILABLE", "STORAGE_UNAVAILABLE",
                         registeredSha, null,
                         "El almacenamiento persistente es temporalmente inaccesible. Intente verificar nuevamente más tarde."
@@ -250,7 +460,7 @@ public class DocumentService {
 
         if (registeredSha == null || registeredSha.trim().isEmpty()) {
             return new DocumentVerificationResult(
-                    doc.getId(), doc.getNombre(),
+                    doc.getId(), doc.getNombre(), docStatus,
                     "AVAILABLE", "UNCHECKED",
                     null, null,
                     "Archivo disponible, pero sin hash SHA-256 registrado en metadatos."
@@ -261,21 +471,21 @@ public class DocumentService {
             String computedSha = fileStorageService.calculateSha256(is);
             if (registeredSha.equalsIgnoreCase(computedSha)) {
                 return new DocumentVerificationResult(
-                        doc.getId(), doc.getNombre(),
+                        doc.getId(), doc.getNombre(), docStatus,
                         "AVAILABLE", "VERIFIED",
                         registeredSha, computedSha,
                         "Archivo disponible e integridad criptográfica SHA-256 verificada."
                 );
             }
             return new DocumentVerificationResult(
-                    doc.getId(), doc.getNombre(),
+                    doc.getId(), doc.getNombre(), docStatus,
                     "AVAILABLE", "COMPROMISED",
                     registeredSha, computedSha,
                     "ALERTA: El archivo existe pero su hash SHA-256 no coincide con el registrado en metadatos."
             );
         } catch (Exception e) {
             return new DocumentVerificationResult(
-                    doc.getId(), doc.getNombre(),
+                    doc.getId(), doc.getNombre(), docStatus,
                     "STORAGE_UNAVAILABLE", "STORAGE_UNAVAILABLE",
                     registeredSha, null,
                     "No se pudo leer el contenido binario para verificar integridad."
@@ -284,14 +494,36 @@ public class DocumentService {
     }
 
     /**
-     * Regla centralizada P0 (OBS-RC3-02 Opción A):
-     * Exige que el lote cuente con al menos una versión ACTIVA, con archivo físico disponible
+     * Evalúa a nivel de metadatos si el lote tiene versiones ACTIVE (no anuladas ni reemplazadas)
+     * con referencia física y SHA-256 para TODOS los tipos P0 obligatorios (DECLARACION_JURADA + TICKET_PESAJE).
+     */
+    public boolean hasCompleteActiveP0DocumentMetadata(List<Document> docs) {
+        if (docs == null || docs.isEmpty()) {
+            return false;
+        }
+        List<Document> operationalActive = docs.stream()
+                .filter(Document::isOperationalActive)
+                .toList();
+
+        for (String requiredType : REQUIRED_CERTIFICATION_DOC_TYPES) {
+            boolean found = operationalActive.stream()
+                    .filter(d -> d.getTipo() != null && requiredType.equalsIgnoreCase(d.getTipo().trim()))
+                    .anyMatch(d -> d.getFilePath() != null && !d.getFilePath().trim().isEmpty()
+                            && d.getFileSize() != null && d.getFileSize() > 0
+                            && d.getSha256() != null && !d.getSha256().trim().isEmpty());
+            if (!found) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Regla centralizada P0 (OBS-RC3-02 Opción A + OBS-RC4-01):
+     * Exige versión ACTIVE (excluyendo explícitamente ANNULLED y SUPERSEDED), con archivo físico disponible
      * e integridad SHA-256 verificada para CADA tipo documental obligatorio:
      *   - DECLARACION_JURADA
      *   - TICKET_PESAJE
-     *
-     * Si el almacenamiento persistente (p. ej. Cloudflare R2) está temporalmente inaccesible,
-     * impide el avance con HTTP 503 SERVICE_UNAVAILABLE sin clasificar los archivos como perdidos.
      */
     public void validateRequiredCertificationDocuments(Lot lot) {
         if (lot == null || lot.getId() == null) {
@@ -299,7 +531,7 @@ public class DocumentService {
         }
 
         List<Document> activeDocs = documentRepository.findByLoteId(lot.getId()).stream()
-                .filter(d -> !Boolean.FALSE.equals(d.getActive()))
+                .filter(Document::isOperationalActive)
                 .toList();
 
         java.util.List<String> failureReasons = new java.util.ArrayList<>();
@@ -313,7 +545,7 @@ public class DocumentService {
                     .toList();
 
             if (candidates.isEmpty()) {
-                failureReasons.add(requiredType + " (faltante o sin versión activa)");
+                failureReasons.add(requiredType + " (faltante, anulado o sin versión activa)");
                 continue;
             }
 
@@ -386,23 +618,51 @@ public class DocumentService {
         if (cleanName.contains("..") || cleanName.contains("/") || cleanName.contains("\\")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Nombre de archivo inválido (ruta no permitida).");
         }
-        Document byUrl = documentRepository.findFirstByUrlEndingWithOrderByFechaSubidaDesc("/" + cleanName)
-                .orElse(null);
-        if (byUrl != null && byUrl.getFilePath() != null && !byUrl.getFilePath().trim().isEmpty()) {
-            return fileStorageService.loadFileAsResource(byUrl.getFilePath());
+        Document matched = documentRepository.findFirstByUrlEndingWithOrderByFechaSubidaDesc("/" + cleanName)
+                .orElseGet(() -> documentRepository.findFirstByFilePathEndingWithOrderByFechaSubidaDesc("/" + cleanName)
+                        .orElseGet(() -> documentRepository.findFirstByFilePathEndingWithOrderByFechaSubidaDesc(cleanName)
+                                .orElse(null)));
+
+        if (matched != null && matched.isAnnulled()) {
+            auditService.logAction(
+                    "DOCUMENT_ANNULLED_DOWNLOAD_BLOCKED",
+                    "DOCUMENTACION",
+                    "Document",
+                    matched.getId().toString(),
+                    "Intento de descarga operativa directa por nombre bloqueado sobre documento ANULADO '" + matched.getNombre() + "'.",
+                    "SYSTEM",
+                    "SYSTEM"
+            );
+            throw new ResponseStatusException(HttpStatus.GONE,
+                    "Descarga operativa denegada: el documento '" + matched.getNombre() + "' fue ANULADO lógicamente.");
+        }
+
+        if (matched != null && matched.getFilePath() != null && !matched.getFilePath().trim().isEmpty()) {
+            return fileStorageService.loadFileAsResource(matched.getFilePath());
         }
         return fileStorageService.loadFileAsResource(cleanName, "documents");
     }
 
-    private void validateLotStateForDocumentUpload(Lot lot) {
+    private void validateLotStateForDocumentMutation(Lot lot, String actionLabel) {
         LotStatus current = LotStatus.fromString(lot.getEstado());
         if (current == LotStatus.CERTIFIED || current == LotStatus.READY_FOR_DISPATCH || current == LotStatus.DISPATCHED) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "BLOQUEO P0: No se pueden adjuntar ni modificar documentos para un lote en estado " + current.getEtiqueta() + ". El expediente está bloqueado para garantizar inmutabilidad.");
+                    "BLOQUEO P0: No se pueden " + actionLabel + " para un lote en estado " + current.getEtiqueta() + ". El expediente está bloqueado para garantizar inmutabilidad.");
         }
         if (current == LotStatus.CANCELLED) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "BLOQUEO P0: El lote " + lot.getCodigo() + " se encuentra ANULADO.");
+        }
+        if (current == LotStatus.REJECTED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "BLOQUEO P0: El lote " + lot.getCodigo() + " fue RECHAZADO definitivamente.");
+        }
+
+        SanitaryCertification cert = sanitaryCertificationRepository.findByLoteId(lot.getId()).orElse(null);
+        if (cert != null && "APROBADO".equalsIgnoreCase(cert.getEstado())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "BLOQUEO P0: No se pueden " + actionLabel + " porque el lote " + lot.getCodigo()
+                            + " cuenta con Certificación Sanitaria SANIPES APROBADA (" + cert.getNumeroCertificado() + ").");
         }
     }
 }

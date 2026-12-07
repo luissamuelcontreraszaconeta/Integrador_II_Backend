@@ -1,8 +1,10 @@
 package com.exportrace.controller;
 
+import com.exportrace.dto.AnnulDocumentRequestDTO;
 import com.exportrace.dto.LotDocumentDTO;
 import com.exportrace.entity.Document;
 import com.exportrace.service.DocumentService;
+import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
@@ -34,6 +36,27 @@ public class DocumentController {
         return ResponseEntity.ok(documentService.getActiveDocumentsByLotId(lotId));
     }
 
+    @GetMapping("/lot/{lotId}/history")
+    @PreAuthorize("hasAuthority('LOTS_VIEW') or hasAuthority('AUDIT_VIEW') or hasAnyRole('PRODUCCION', 'QA', 'LOGISTICA', 'GERENCIA', 'ADMINISTRADOR', 'SUPERADMIN')")
+    public ResponseEntity<List<LotDocumentDTO>> getDocumentHistoryByLotId(@PathVariable Long lotId) {
+        return ResponseEntity.ok(documentService.getDocumentsByLotId(lotId));
+    }
+
+    private String extractPrimaryRole(Authentication authentication) {
+        if (authentication == null || authentication.getAuthorities() == null) {
+            return "PRODUCCION";
+        }
+        return authentication.getAuthorities().stream()
+                .map(a -> a.getAuthority())
+                .filter(a -> a != null && a.startsWith("ROLE_"))
+                .map(a -> a.replace("ROLE_", ""))
+                .findFirst()
+                .orElseGet(() -> authentication.getAuthorities().stream()
+                        .map(a -> a.getAuthority().replace("ROLE_", ""))
+                        .findFirst()
+                        .orElse("PRODUCCION"));
+    }
+
     @PostMapping(value = "/lot/{lotId}/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @PreAuthorize("hasAnyRole('PRODUCCION', 'QA', 'LOGISTICA', 'ADMINISTRADOR', 'SUPERADMIN')")
     public ResponseEntity<LotDocumentDTO> uploadDocumentFile(
@@ -42,9 +65,7 @@ public class DocumentController {
             @RequestParam(value = "tipo", required = false, defaultValue = "DECLARACION_JURADA") String tipo,
             Authentication authentication) {
         String email = authentication != null ? authentication.getName() : "sistema@exportrace.pe";
-        String role = authentication != null && !authentication.getAuthorities().isEmpty()
-                ? authentication.getAuthorities().iterator().next().getAuthority().replace("ROLE_", "")
-                : "PRODUCCION";
+        String role = extractPrimaryRole(authentication);
         return ResponseEntity.ok(documentService.uploadDocumentFile(lotId, file, tipo, email, role));
     }
 
@@ -55,10 +76,22 @@ public class DocumentController {
             @RequestBody Document docReq,
             Authentication authentication) {
         String email = authentication != null ? authentication.getName() : "sistema@exportrace.pe";
-        String role = authentication != null && !authentication.getAuthorities().isEmpty()
-                ? authentication.getAuthorities().iterator().next().getAuthority().replace("ROLE_", "")
-                : "PRODUCCION";
+        String role = extractPrimaryRole(authentication);
         return ResponseEntity.ok(documentService.uploadDocumentMetadata(lotId, docReq, email, role));
+    }
+
+    /**
+     * Anulación lógica documental protegida por permiso granular RBAC DOCUMENT_ANNUL (OBS-RC4-01 / Bloque A2).
+     */
+    @PostMapping("/{documentId}/annul")
+    @PreAuthorize("hasAuthority('DOCUMENT_ANNUL')")
+    public ResponseEntity<LotDocumentDTO> annulDocument(
+            @PathVariable Long documentId,
+            @Valid @RequestBody AnnulDocumentRequestDTO request,
+            Authentication authentication) {
+        String email = authentication != null ? authentication.getName() : "sistema@exportrace.pe";
+        String role = extractPrimaryRole(authentication);
+        return ResponseEntity.ok(documentService.annulDocument(documentId, request, email, role));
     }
 
     @GetMapping("/{documentId}/download")

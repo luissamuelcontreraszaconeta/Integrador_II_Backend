@@ -8,7 +8,8 @@ import com.exportrace.repository.LotRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
@@ -25,16 +26,31 @@ public class DispatchService {
     @Autowired
     private LotStateMachineService stateMachineService;
 
+    @Autowired
+    private LotConcurrencyLockRegistry lotConcurrencyLockRegistry;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
+    private TransactionTemplate txTemplate() {
+        return new TransactionTemplate(transactionManager);
+    }
+
     public Dispatch getDispatchByLotId(Long lotId) {
         return dispatchRepository.findByLoteId(lotId).orElse(null);
     }
 
-    @Transactional
     public Dispatch registerDispatch(Long lotId, Dispatch dispatchReq, String userEmail) {
+        return lotConcurrencyLockRegistry.executeWithLotLock(lotId, () ->
+                txTemplate().execute(status -> registerDispatchInternal(lotId, dispatchReq, userEmail))
+        );
+    }
+
+    private Dispatch registerDispatchInternal(Long lotId, Dispatch dispatchReq, String userEmail) {
         Lot lot = lotRepository.findById(lotId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Lote no encontrado con ID: " + lotId));
 
-        // P0 GATEWAY CHECK: Ensure lot has valid sanitary certification and is eligible for dispatch
+        // P0 GATEWAY CHECK: Ensure lot has valid sanitary certification, cold chain & active P0 documents
         stateMachineService.validateCanBeDispatched(lot);
 
         Dispatch dispatch = dispatchRepository.findByLoteId(lotId)
@@ -56,7 +72,6 @@ public class DispatchService {
 
         Dispatch saved = dispatchRepository.save(dispatch);
 
-        // Execute state machine transition to terminal state DISPATCHED
         stateMachineService.transition(lot, LotStatus.DISPATCHED, userEmail, "LOGISTICA",
                 "Despacho de exportación ejecutado. Contenedor: " + saved.getNumeroContenedor() + ", Precinto: " + saved.getPrecintoSeguridad());
 

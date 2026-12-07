@@ -50,10 +50,32 @@ public class Document {
     @Column(name = "file_path")
     private String filePath;
 
+    // OBS-RC4-01 (Bloque A2): Ciclo de vida documental explícito y trazabilidad de anulación lógica
+    @Column(name = "document_status", nullable = false, length = 24)
+    private String documentStatus = "ACTIVE"; // ACTIVE | SUPERSEDED | ANNULLED
+
+    @Column(name = "annulled_reason", length = 500)
+    private String annulledReason;
+
+    @Column(name = "annulled_by", length = 150)
+    private String annulledBy;
+
+    @Column(name = "annulled_role", length = 60)
+    private String annulledRole;
+
+    @Column(name = "annulled_at")
+    private LocalDateTime annulledAt;
+
+    @Version
+    @Column(name = "lock_version", nullable = false)
+    private Long lockVersion = 0L;
+
     public Document() {
         this.fechaSubida = LocalDateTime.now();
         this.version = 1;
         this.active = true;
+        this.documentStatus = "ACTIVE";
+        this.lockVersion = 0L;
         this.mimeType = "application/pdf";
     }
 
@@ -66,6 +88,8 @@ public class Document {
         this.fechaSubida = LocalDateTime.now();
         this.version = 1;
         this.active = true;
+        this.documentStatus = "ACTIVE";
+        this.lockVersion = 0L;
         this.mimeType = "application/pdf";
     }
 
@@ -108,4 +132,43 @@ public class Document {
 
     public String getFilePath() { return filePath; }
     public void setFilePath(String filePath) { this.filePath = filePath; }
+
+    public String getDocumentStatus() { return documentStatus; }
+    public void setDocumentStatus(String documentStatus) { this.documentStatus = documentStatus; }
+
+    public String getAnnulledReason() { return annulledReason; }
+    public void setAnnulledReason(String annulledReason) { this.annulledReason = annulledReason; }
+
+    public String getAnnulledBy() { return annulledBy; }
+    public void setAnnulledBy(String annulledBy) { this.annulledBy = annulledBy; }
+
+    public String getAnnulledRole() { return annulledRole; }
+    public void setAnnulledRole(String annulledRole) { this.annulledRole = annulledRole; }
+
+    public LocalDateTime getAnnulledAt() { return annulledAt; }
+    public void setAnnulledAt(LocalDateTime annulledAt) { this.annulledAt = annulledAt; }
+
+    public Long getLockVersion() { return lockVersion; }
+    public void setLockVersion(Long lockVersion) { this.lockVersion = lockVersion; }
+
+    @Transient
+    public String getResolvedDocumentStatus() {
+        if ("ANNULLED".equalsIgnoreCase(this.documentStatus)) {
+            return "ANNULLED";
+        }
+        if ("SUPERSEDED".equalsIgnoreCase(this.documentStatus) || Boolean.FALSE.equals(this.active)) {
+            return "SUPERSEDED";
+        }
+        return "ACTIVE";
+    }
+
+    @Transient
+    public boolean isAnnulled() {
+        return "ANNULLED".equalsIgnoreCase(getResolvedDocumentStatus());
+    }
+
+    @Transient
+    public boolean isOperationalActive() {
+        return !Boolean.FALSE.equals(this.active) && "ACTIVE".equalsIgnoreCase(getResolvedDocumentStatus());
+    }
 }
