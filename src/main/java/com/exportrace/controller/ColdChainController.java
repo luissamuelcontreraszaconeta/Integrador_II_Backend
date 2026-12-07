@@ -25,21 +25,25 @@ public class ColdChainController {
     private ColdChainService coldChainService;
 
     @GetMapping("/lot/{lotId}")
+    @PreAuthorize("hasAuthority('COLD_CHAIN_VIEW') or hasAuthority('LOTS_VIEW') or hasAnyRole('QA', 'LOGISTICA', 'PRODUCCION', 'GERENCIA', 'ADMINISTRADOR', 'SUPERADMIN')")
     public ResponseEntity<List<ColdChainRecordDTO>> getLogsByLotId(@PathVariable String lotId) {
         return ResponseEntity.ok(coldChainService.getLogsByLotIdentifier(lotId));
     }
 
     @GetMapping("/lot/{lotId}/profile")
+    @PreAuthorize("hasAuthority('COLD_CHAIN_VIEW') or hasAuthority('LOTS_VIEW') or hasAnyRole('QA', 'LOGISTICA', 'PRODUCCION', 'GERENCIA', 'ADMINISTRADOR', 'SUPERADMIN')")
     public ResponseEntity<ThermalProfileDTO> getThermalProfile(@PathVariable String lotId) {
         return ResponseEntity.ok(coldChainService.getThermalProfileByIdentifier(lotId));
     }
 
     @GetMapping("/lot/{lotId}/incidents")
+    @PreAuthorize("hasAuthority('COLD_CHAIN_VIEW') or hasAuthority('LOTS_VIEW') or hasAnyRole('QA', 'LOGISTICA', 'PRODUCCION', 'GERENCIA', 'ADMINISTRADOR', 'SUPERADMIN')")
     public ResponseEntity<List<ColdChainIncidentDTO>> getIncidentsByLotId(@PathVariable String lotId) {
         return ResponseEntity.ok(coldChainService.getIncidentsByLotIdentifier(lotId));
     }
 
     @GetMapping("/lot/{lotId}/summary")
+    @PreAuthorize("hasAuthority('COLD_CHAIN_VIEW') or hasAuthority('LOTS_VIEW') or hasAnyRole('QA', 'LOGISTICA', 'PRODUCCION', 'GERENCIA', 'ADMINISTRADOR', 'SUPERADMIN')")
     public ResponseEntity<ColdChainSummaryDTO> getSummaryByLotId(@PathVariable String lotId) {
         return ResponseEntity.ok(coldChainService.getSummaryByLotIdentifier(lotId));
     }
@@ -60,6 +64,7 @@ public class ColdChainController {
     }
 
     @PostMapping("/lot/{lotId}")
+    @PreAuthorize("hasAuthority('COLD_CHAIN_MANAGE') or hasAnyRole('ADMINISTRADOR', 'SUPERADMIN')")
     public ResponseEntity<ColdChainRecordDTO> addLog(
             @PathVariable String lotId,
             @RequestBody ColdChainRecordDTO dto,
@@ -95,14 +100,17 @@ public class ColdChainController {
     }
 
     @PostMapping("/incidents/{incidentId}/qa-evaluate")
-    @PreAuthorize("hasAnyRole('QA', 'SUPERADMIN')")
+    @PreAuthorize("hasAuthority('COLD_CHAIN_QA_EVALUATE')")
     public ResponseEntity<ColdChainIncidentDTO> evaluateIncidentByQa(
             @PathVariable Long incidentId,
             @Valid @RequestBody QaEvaluateIncidentRequestDTO request,
             Authentication authentication) {
         String email = authentication != null ? authentication.getName() : "qa@exportrace.pe";
         String role = extractPrimaryRole(authentication);
-        return ResponseEntity.ok(coldChainService.evaluateIncidentByQa(incidentId, request, email, role));
+        boolean hasAuthority = authentication != null && authentication.getAuthorities() != null
+                && authentication.getAuthorities().stream()
+                .anyMatch(a -> "COLD_CHAIN_QA_EVALUATE".equals(a.getAuthority()));
+        return ResponseEntity.ok(coldChainService.evaluateIncidentByQa(incidentId, request, email, role, hasAuthority));
     }
 
     @PostMapping("/lot/{lotId}/resolve-alert")

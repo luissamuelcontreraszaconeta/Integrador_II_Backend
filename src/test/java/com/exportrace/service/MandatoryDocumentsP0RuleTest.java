@@ -151,8 +151,12 @@ class MandatoryDocumentsP0RuleTest {
     @Test
     @DisplayName("4. Dos documentos del mismo tipo (2x DECLARACION_JURADA) -> BLOQUEADO (422)")
     void test04_TwoDocumentsSameType_Blocked422() {
-        uploadValidDoc("DECLARACION_JURADA", "dj_v1.pdf", DJ_PDF);
-        uploadValidDoc("DECLARACION_JURADA", "dj_v2.pdf", DJ_PDF);
+        LotDocumentDTO v1 = uploadValidDoc("DECLARACION_JURADA", "dj_v1.pdf", DJ_PDF);
+        MockMultipartFile v2File = new MockMultipartFile("file", "dj_v2.pdf", "application/pdf", DJ_PDF);
+        documentService.uploadDocumentFile(
+                testLot.getId(), v2File, "DECLARACION_JURADA", "produccion@exportrace.pe", "PRODUCCION",
+                "Reemplazo de DJ v1 por v2 para validar que falta TICKET_PESAJE.",
+                Long.valueOf(v1.getId()), v1.getLockVersion(), true);
 
         ResponseStatusException ex = assertThrows(ResponseStatusException.class,
                 () -> stateMachineService.validateCanBeReadyForCertification(testLot));

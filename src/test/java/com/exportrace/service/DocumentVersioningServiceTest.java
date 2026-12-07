@@ -102,10 +102,13 @@ public class DocumentVersioningServiceTest {
     @DisplayName("CASO 10.2: Segunda versión del mismo tipo -> Version = 2, conserva historial completo")
     void testDocumentUpload_SecondVersion_SetsVersion2_AndPreservesHistory() {
         MockMultipartFile file1 = new MockMultipartFile("file", "dj_v1.pdf", "application/pdf", VALID_PDF_BYTES);
-        documentService.uploadDocumentFile(testLot.getId(), file1, "DECLARACION_JURADA", "qa@exportrace.pe", "QA");
+        LotDocumentDTO v1 = documentService.uploadDocumentFile(testLot.getId(), file1, "DECLARACION_JURADA", "produccion@exportrace.pe", "PRODUCCION");
 
         MockMultipartFile file2 = new MockMultipartFile("file", "dj_v2.pdf", "application/pdf", VALID_PDF_BYTES);
-        LotDocumentDTO result2 = documentService.uploadDocumentFile(testLot.getId(), file2, "DECLARACION_JURADA", "qa@exportrace.pe", "QA");
+        LotDocumentDTO result2 = documentService.uploadDocumentFile(
+                testLot.getId(), file2, "DECLARACION_JURADA", "produccion@exportrace.pe", "PRODUCCION",
+                "Actualizacion operativa de DJ v1 a v2 previa a validacion QA.",
+                Long.valueOf(v1.getId()), v1.getLockVersion(), true);
 
         assertNotNull(result2);
         assertEquals(2, result2.getVersion());
@@ -124,13 +127,16 @@ public class DocumentVersioningServiceTest {
     @DisplayName("CASO 10.3: Distintos tipos de documento mantienen secuencias de versión independientes")
     void testDocumentUpload_DifferentTypes_IndependentSequences() {
         MockMultipartFile djFile1 = new MockMultipartFile("file", "dj_1.pdf", "application/pdf", VALID_PDF_BYTES);
-        documentService.uploadDocumentFile(testLot.getId(), djFile1, "DECLARACION_JURADA", "qa@exportrace.pe", "QA");
+        LotDocumentDTO v1 = documentService.uploadDocumentFile(testLot.getId(), djFile1, "DECLARACION_JURADA", "produccion@exportrace.pe", "PRODUCCION");
 
         MockMultipartFile djFile2 = new MockMultipartFile("file", "dj_2.pdf", "application/pdf", VALID_PDF_BYTES);
-        documentService.uploadDocumentFile(testLot.getId(), djFile2, "DECLARACION_JURADA", "qa@exportrace.pe", "QA");
+        documentService.uploadDocumentFile(
+                testLot.getId(), djFile2, "DECLARACION_JURADA", "produccion@exportrace.pe", "PRODUCCION",
+                "Actualizacion de declaracion jurada v2 con firma digital.",
+                Long.valueOf(v1.getId()), v1.getLockVersion(), true);
 
         MockMultipartFile certFile = new MockMultipartFile("file", "cert_origen.pdf", "application/pdf", VALID_PDF_BYTES);
-        LotDocumentDTO certResult = documentService.uploadDocumentFile(testLot.getId(), certFile, "CERTIFICADO_ORIGEN", "qa@exportrace.pe", "QA");
+        LotDocumentDTO certResult = documentService.uploadDocumentFile(testLot.getId(), certFile, "CERTIFICADO_ORIGEN", "logistica@exportrace.pe", "LOGISTICA");
 
         assertEquals(1, certResult.getVersion()); // CERTIFICADO_ORIGEN inicia en v1
         List<Document> djDocs = documentRepository.findByLoteIdAndTipoOrderByVersionDesc(testLot.getId(), "DECLARACION_JURADA");
@@ -198,7 +204,7 @@ public class DocumentVersioningServiceTest {
         );
 
         ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> {
-            documentService.uploadDocumentFile(testLot.getId(), spoofedFile, "DECLARACION_JURADA", "qa@exportrace.pe", "QA");
+            documentService.uploadDocumentFile(testLot.getId(), spoofedFile, "DECLARACION_JURADA", "produccion@exportrace.pe", "PRODUCCION");
         });
 
         assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
@@ -216,7 +222,7 @@ public class DocumentVersioningServiceTest {
         );
 
         ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> {
-            documentService.uploadDocumentFile(testLot.getId(), textFile, "DECLARACION_JURADA", "qa@exportrace.pe", "QA");
+            documentService.uploadDocumentFile(testLot.getId(), textFile, "DECLARACION_JURADA", "produccion@exportrace.pe", "PRODUCCION");
         });
 
         assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
@@ -234,7 +240,7 @@ public class DocumentVersioningServiceTest {
         );
 
         ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> {
-            documentService.uploadDocumentFile(testLot.getId(), emptyFile, "DECLARACION_JURADA", "qa@exportrace.pe", "QA");
+            documentService.uploadDocumentFile(testLot.getId(), emptyFile, "DECLARACION_JURADA", "produccion@exportrace.pe", "PRODUCCION");
         });
 
         assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
@@ -252,7 +258,7 @@ public class DocumentVersioningServiceTest {
         );
 
         ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> {
-            documentService.uploadDocumentFile(testLot.getId(), docxFile, "DECLARACION_JURADA", "qa@exportrace.pe", "QA");
+            documentService.uploadDocumentFile(testLot.getId(), docxFile, "DECLARACION_JURADA", "produccion@exportrace.pe", "PRODUCCION");
         });
 
         assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());

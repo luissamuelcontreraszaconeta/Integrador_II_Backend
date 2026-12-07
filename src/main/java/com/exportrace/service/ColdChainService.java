@@ -723,9 +723,16 @@ public class ColdChainService {
     @Transactional
     public ColdChainIncidentDTO evaluateIncidentByQa(Long incidentId, QaEvaluateIncidentRequestDTO req, String userEmail, String userRole) {
         String normalizedRole = userRole != null ? userRole.trim().toUpperCase().replace("ROLE_", "") : "";
-        if (!"QA".equals(normalizedRole) && !"SUPERADMIN".equals(normalizedRole)) {
+        boolean defaultAllowed = "QA".equals(normalizedRole) || "SUPERADMIN".equals(normalizedRole);
+        return evaluateIncidentByQa(incidentId, req, userEmail, userRole, defaultAllowed);
+    }
+
+    @Transactional
+    public ColdChainIncidentDTO evaluateIncidentByQa(Long incidentId, QaEvaluateIncidentRequestDTO req, String userEmail, String userRole, boolean hasQaEvaluateAuthority) {
+        String normalizedRole = userRole != null ? userRole.trim().toUpperCase().replace("ROLE_", "") : "";
+        if (!hasQaEvaluateAuthority || (!"QA".equals(normalizedRole) && !"SUPERADMIN".equals(normalizedRole))) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,
-                    "Solo personal autorizado de QA (o SUPERADMIN en contingencia auditada) puede emitir la evaluación sanitaria de incidencias térmicas.");
+                    "Solo un Responsable QA expresamente autorizado (permiso COLD_CHAIN_QA_EVALUATE) o SUPERADMIN en contingencia auditada puede emitir la evaluación sanitaria de incidencias térmicas.");
         }
 
         ColdChainIncident incident = coldChainIncidentRepository.findById(incidentId)

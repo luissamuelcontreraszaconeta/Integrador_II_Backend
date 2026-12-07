@@ -4,8 +4,10 @@ import com.exportrace.dto.*;
 import com.exportrace.entity.Role;
 import com.exportrace.entity.SessionPolicy;
 import com.exportrace.entity.User;
+import com.exportrace.entity.UserPermission;
 import com.exportrace.entity.UserSession;
 import com.exportrace.repository.SessionPolicyRepository;
+import com.exportrace.repository.UserPermissionRepository;
 import com.exportrace.repository.UserRepository;
 import com.exportrace.repository.UserSessionRepository;
 import com.exportrace.util.JwtUtil;
@@ -33,6 +35,9 @@ public class SessionService {
 
     @Autowired
     private UserRepository userRepository;
+
+    @Autowired
+    private UserPermissionRepository userPermissionRepository;
 
     @Autowired
     private JwtUtil jwtUtil;
@@ -114,7 +119,7 @@ public class SessionService {
         userSessionRepository.save(session);
 
         String accessToken = jwtUtil.generateAccessToken(user, sessionId);
-        UserDTO userDTO = new UserDTO(user);
+        UserDTO userDTO = buildEffectiveUserDto(user);
         SessionPolicyDTO policyDTO = new SessionPolicyDTO(policy);
 
         return new AuthResponse(accessToken, rawRefreshToken, sessionId, policyDTO, userDTO);
@@ -209,7 +214,7 @@ public class SessionService {
         userSessionRepository.save(session);
 
         String newAccessToken = jwtUtil.generateAccessToken(user, session.getId());
-        UserDTO userDTO = new UserDTO(user);
+        UserDTO userDTO = buildEffectiveUserDto(user);
         SessionPolicyDTO policyDTO = new SessionPolicyDTO(policy);
 
         auditService.logAction(
@@ -428,6 +433,24 @@ public class SessionService {
         metrics.put("revokedSessions", revokedSessions);
         metrics.put("totalPolicies", totalPolicies);
         return metrics;
+    }
+
+    private UserDTO buildEffectiveUserDto(User user) {
+        UserDTO userDTO = new UserDTO(user);
+        Set<String> effectiveCodes = new LinkedHashSet<>();
+        if (userDTO.getPermissions() != null) {
+            effectiveCodes.addAll(userDTO.getPermissions());
+        }
+        if (user != null && user.getId() != null) {
+            List<UserPermission> individual = userPermissionRepository.findByUserIdAndActivoTrue(user.getId());
+            for (UserPermission up : individual) {
+                if (up.getPermission() != null && Boolean.TRUE.equals(up.getPermission().getActivo())) {
+                    effectiveCodes.add(up.getPermission().getCodigo());
+                }
+            }
+        }
+        userDTO.setPermissions(new ArrayList<>(effectiveCodes));
+        return userDTO;
     }
 
     private String extractClientIp(HttpServletRequest request) {

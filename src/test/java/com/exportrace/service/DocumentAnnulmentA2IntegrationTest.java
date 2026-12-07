@@ -470,9 +470,15 @@ public class DocumentAnnulmentA2IntegrationTest {
                 "QA"
         );
 
-        // Subir v2 (ACTIVE) y luego v3 (ACTIVE -> v2 pasa a SUPERSEDED)
+        // Subir v2 (ACTIVE) y luego reemplazar explícitamente con v3 (ACTIVE -> v2 pasa a SUPERSEDED)
         LotDocumentDTO v2 = uploadSyntheticPdf(lot.getId(), "dj_v2.pdf", "DECLARACION_JURADA", "DJ v2");
-        LotDocumentDTO v3 = uploadSyntheticPdf(lot.getId(), "dj_v3.pdf", "DECLARACION_JURADA", "DJ v3");
+        MockMultipartFile v3Pdf = new MockMultipartFile(
+                "file", "dj_v3.pdf", "application/pdf",
+                "%PDF-1.4\n%DJ v3\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n".getBytes(StandardCharsets.UTF_8));
+        LotDocumentDTO v3 = documentService.uploadDocumentFile(
+                lot.getId(), v3Pdf, "DECLARACION_JURADA", "produccion@exportrace.pe", "PRODUCCION",
+                "Reemplazo controlado de v2 a v3 para validar historial inmutable.",
+                Long.valueOf(v2.getId()), v2.getLockVersion(), true);
         assertEquals(2, v2.getVersion());
         assertEquals(3, v3.getVersion());
 
@@ -732,8 +738,8 @@ public class DocumentAnnulmentA2IntegrationTest {
                             ("%PDF-1.4\n%Replace Thread " + idx + "\n%%EOF").getBytes(StandardCharsets.UTF_8));
                     documentService.uploadDocumentFile(
                             lot.getId(), pdf, "DECLARACION_JURADA",
-                            idx == 0 ? "produccion@exportrace.pe" : "qa@exportrace.pe",
-                            idx == 0 ? "PRODUCCION" : "QA",
+                            idx == 0 ? "produccion@exportrace.pe" : "admin@exportrace.pe",
+                            idx == 0 ? "PRODUCCION" : "ADMINISTRADOR",
                             "Reemplazo concurrente controlado hilo #" + idx + " con verificación de versión.",
                             Long.valueOf(dj1.getId()),
                             dj1.getLockVersion(),

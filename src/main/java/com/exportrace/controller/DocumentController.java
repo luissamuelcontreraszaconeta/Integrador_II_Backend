@@ -58,6 +58,14 @@ public class DocumentController {
                         .orElse("PRODUCCION"));
     }
 
+    private boolean hasAuthority(Authentication authentication, String authority) {
+        if (authentication == null || authentication.getAuthorities() == null) {
+            return false;
+        }
+        return authentication.getAuthorities().stream()
+                .anyMatch(a -> authority.equals(a.getAuthority()));
+    }
+
     @PostMapping(value = "/lot/{lotId}/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @PreAuthorize("hasAnyRole('PRODUCCION', 'QA', 'LOGISTICA', 'ADMINISTRADOR', 'SUPERADMIN')")
     public ResponseEntity<LotDocumentDTO> uploadDocumentFile(
@@ -71,8 +79,9 @@ public class DocumentController {
             Authentication authentication) {
         String email = authentication != null ? authentication.getName() : "sistema@exportrace.pe";
         String role = extractPrimaryRole(authentication);
+        boolean canAnnul = hasAuthority(authentication, "DOCUMENT_ANNUL");
         return ResponseEntity.ok(documentService.uploadDocumentFile(
-                lotId, file, tipo, email, role, replacementReason, expectedDocumentId, expectedLockVersion, replace));
+                lotId, file, tipo, email, role, replacementReason, expectedDocumentId, expectedLockVersion, replace, canAnnul));
     }
 
     @PatchMapping("/{documentId}/metadata")
@@ -83,18 +92,26 @@ public class DocumentController {
             Authentication authentication) {
         String email = authentication != null ? authentication.getName() : "sistema@exportrace.pe";
         String role = extractPrimaryRole(authentication);
-        return ResponseEntity.ok(documentService.updateDocumentMetadata(documentId, request, email, role));
+        boolean canAnnul = hasAuthority(authentication, "DOCUMENT_ANNUL");
+        return ResponseEntity.ok(documentService.updateDocumentMetadata(documentId, request, email, role, canAnnul));
     }
 
+    /**
+     * Endpoint legacy deshabilitado por seguridad (RC.4 separación de funciones):
+     * impide registrar metadatos sin archivo PDF real que invalidarían un documento P0 vigente
+     * produciendo un efecto equivalente a la anulación sin permiso DOCUMENT_ANNUL.
+     */
     @PostMapping("/lot/{lotId}")
     @PreAuthorize("hasAnyRole('PRODUCCION', 'QA', 'LOGISTICA', 'ADMINISTRADOR', 'SUPERADMIN')")
-    public ResponseEntity<LotDocumentDTO> uploadDocumentMetadata(
+    public ResponseEntity<java.util.Map<String, Object>> uploadDocumentMetadata(
             @PathVariable Long lotId,
-            @RequestBody Document docReq,
+            @RequestBody(required = false) Document docReq,
             Authentication authentication) {
-        String email = authentication != null ? authentication.getName() : "sistema@exportrace.pe";
-        String role = extractPrimaryRole(authentication);
-        return ResponseEntity.ok(documentService.uploadDocumentMetadata(lotId, docReq, email, role));
+        return ResponseEntity.status(org.springframework.http.HttpStatus.GONE).body(java.util.Map.of(
+                "status", 410,
+                "error", "LEGACY_ENDPOINT_DISABLED",
+                "message", "Endpoint legacy deshabilitado por seguridad: toda carga documental debe enviar un archivo PDF real mediante POST /api/documents/lot/{lotId}/upload."
+        ));
     }
 
     /**

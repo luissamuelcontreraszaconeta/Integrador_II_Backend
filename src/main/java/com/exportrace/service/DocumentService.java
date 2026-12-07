@@ -39,6 +39,16 @@ public class DocumentService {
             "TICKET_PESAJE"
     );
 
+    private static final Set<String> PRODUCCION_DOC_TYPES = Set.of(
+            "DECLARACION_JURADA", "TICKET_PESAJE", "OTRO"
+    );
+    private static final Set<String> LOGISTICA_DOC_TYPES = Set.of(
+            "CERTIFICADO_ORIGEN", "REGISTRO_SANITARIO", "OTRO"
+    );
+    private static final Set<String> QA_BASE_DOC_TYPES = Set.of(
+            "INFORME_ENSAYO", "REGISTRO_SANITARIO", "OTRO"
+    );
+
     @Autowired
     private DocumentRepository documentRepository;
 
@@ -94,10 +104,6 @@ public class DocumentService {
         return uploadDocumentFile(lotId, file, tipo, userEmail, userRole, null, null, null, false);
     }
 
-    /**
-     * Reutiliza el flujo único de carga versionada para soportar "Reemplazar archivo" con motivo obligatorio,
-     * control de concurrencia (expectedDocumentId + expectedLockVersion) y conservación íntegra del historial y SHA-256 previos.
-     */
     public LotDocumentDTO uploadDocumentFile(
             Long lotId,
             MultipartFile file,
@@ -108,6 +114,28 @@ public class DocumentService {
             Long expectedDocumentId,
             Long expectedLockVersion,
             boolean explicitReplace) {
+        String normalizedRole = normalizeRole(userRole);
+        boolean defaultCanAnnul = "ADMINISTRADOR".equals(normalizedRole) || "SUPERADMIN".equals(normalizedRole);
+        return uploadDocumentFile(
+                lotId, file, tipo, userEmail, userRole, replacementReason, expectedDocumentId, expectedLockVersion, explicitReplace, defaultCanAnnul);
+    }
+
+    /**
+     * Reutiliza el flujo único de carga versionada para soportar "Reemplazar archivo" con motivo obligatorio,
+     * control de concurrencia (expectedDocumentId + expectedLockVersion), separación de funciones por rol/estado
+     * y conservación íntegra del historial y SHA-256 previos.
+     */
+    public LotDocumentDTO uploadDocumentFile(
+            Long lotId,
+            MultipartFile file,
+            String tipo,
+            String userEmail,
+            String userRole,
+            String replacementReason,
+            Long expectedDocumentId,
+            Long expectedLockVersion,
+            boolean explicitReplace,
+            boolean hasDocumentAnnulAuthority) {
         String cleanReplaceReason = null;
         if (explicitReplace || (replacementReason != null && !replacementReason.isBlank())) {
             cleanReplaceReason = validateMandatoryJustification(replacementReason, "reemplazo");
@@ -115,7 +143,7 @@ public class DocumentService {
         final String finalReason = cleanReplaceReason;
         return lotConcurrencyLockRegistry.executeWithLotLock(lotId, () ->
                 txTemplate().execute(status -> uploadDocumentFileInternal(
-                        lotId, file, tipo, userEmail, userRole, finalReason, expectedDocumentId, expectedLockVersion, explicitReplace))
+                        lotId, file, tipo, userEmail, userRole, finalReason, expectedDocumentId, expectedLockVersion, explicitReplace, hasDocumentAnnulAuthority))
         );
     }
 
@@ -128,13 +156,17 @@ public class DocumentService {
             String replacementReason,
             Long expectedDocumentId,
             Long expectedLockVersion,
-            boolean explicitReplace) {
+            boolean explicitReplace,
+            boolean hasDocumentAnnulAuthority) {
         Lot lot = lotRepository.findById(lotId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Lote no encontrado con ID: " + lotId));
 
         validateLotStateForDocumentMutation(lot, "adjuntar ni reemplazar documentos");
 
         String docType = tipo != null && !tipo.isBlank() ? tipo.trim().toUpperCase() : "DECLARACION_JURADA";
+        validateRoleCompetencyAndLotStateForMutation(lot, docType, userRole, hasDocumentAnnulAuthority,
+                explicitReplace ? "reemplazar documentos" : "cargar documentos");
+
         List<Document> existingVersions = documentRepository.findByLoteIdAndTipoOrderByVersionDesc(lotId, docType);
         Document currentActive = existingVersions.stream()
                 .filter(Document::isOperationalActive)
@@ -156,6 +188,10 @@ public class DocumentService {
                 throw new ResponseStatusException(HttpStatus.CONFLICT,
                         "CONFLICTO DE CONCURRENCIA: El documento fue modificado o reemplazado por otro usuario. Actualice el expediente antes de reintentar.");
             }
+        } else if (currentActive != null && hasValidPhysicalFile(currentActive)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Ya existe una versión vigente (v" + currentActive.getVersion() + ") de " + docType
+                            + ". Para sustituirla debe utilizar el flujo explícito de 'Reemplazar archivo' indicando el motivo y control de versión.");
         }
 
         // 1. Guardar archivo físico ANTES de mutar BD: si falla validación (%PDF-, tamaño o storage), se conserva intacto el estado anterior
@@ -228,6 +264,31 @@ public class DocumentService {
                 null
         );
 
+        // Separación de funciones (RC.4): si un documento P0 obligatorio es reemplazado en un estado
+        // post-validación (READY_FOR_CERTIFICATION / IN_CERTIFICATION), revertir a OBSERVED y suspender
+        // certificación SOLICITADO para impedir que el nuevo PDF omita re-verificación QA.
+        boolean isMandatoryType = REQUIRED_CERTIFICATION_DOC_TYPES.stream()
+                .anyMatch(t -> t.equalsIgnoreCase(docType));
+        if (explicitReplace && isMandatoryType) {
+            LotStatus lotStatus = LotStatus.fromString(lot.getEstado());
+            if (lotStatus == LotStatus.READY_FOR_CERTIFICATION || lotStatus == LotStatus.IN_CERTIFICATION) {
+                sanitaryCertificationRepository.findByLoteId(lot.getId()).ifPresent(cert -> {
+                    if ("SOLICITADO".equalsIgnoreCase(cert.getEstado())) {
+                        cert.setEstado("OBSERVADO");
+                        sanitaryCertificationRepository.save(cert);
+                    }
+                });
+                lotStateMachineService.transition(
+                        lot,
+                        LotStatus.OBSERVED,
+                        actor,
+                        actorRole,
+                        "Reevaluación P0 obligatoria: reemplazo de documento obligatorio "
+                                + docType + " v" + nextVersion + " en estado post-validación. Motivo: " + replacementReason
+                );
+            }
+        }
+
         return new LotDocumentDTO(savedDoc);
     }
 
@@ -240,6 +301,17 @@ public class DocumentService {
             UpdateDocumentMetadataRequestDTO req,
             String userEmail,
             String userRole) {
+        String normalizedRole = normalizeRole(userRole);
+        boolean defaultCanAnnul = "ADMINISTRADOR".equals(normalizedRole) || "SUPERADMIN".equals(normalizedRole);
+        return updateDocumentMetadata(documentId, req, userEmail, userRole, defaultCanAnnul);
+    }
+
+    public LotDocumentDTO updateDocumentMetadata(
+            Long documentId,
+            UpdateDocumentMetadataRequestDTO req,
+            String userEmail,
+            String userRole,
+            boolean hasDocumentAnnulAuthority) {
         String cleanReason = validateMandatoryJustification(req != null ? req.getReason() : null, "edición");
         String cleanName = sanitizeDisplayFileName(req != null ? req.getName() : null);
 
@@ -248,7 +320,7 @@ public class DocumentService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Documento no encontrado con ID: " + documentId));
 
         return lotConcurrencyLockRegistry.executeWithLotLock(lotId, () ->
-                txTemplate().execute(status -> updateDocumentMetadataInternal(documentId, req, cleanName, cleanReason, userEmail, userRole))
+                txTemplate().execute(status -> updateDocumentMetadataInternal(documentId, req, cleanName, cleanReason, userEmail, userRole, hasDocumentAnnulAuthority))
         );
     }
 
@@ -258,7 +330,8 @@ public class DocumentService {
             String cleanName,
             String cleanReason,
             String userEmail,
-            String userRole) {
+            String userRole,
+            boolean hasDocumentAnnulAuthority) {
         Document doc = documentRepository.findById(documentId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Documento no encontrado con ID: " + documentId));
 
@@ -280,6 +353,8 @@ public class DocumentService {
         Lot lot = lotRepository.findById(doc.getLote().getId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Lote asociado no encontrado."));
         validateLotStateForDocumentMutation(lot, "editar metadatos de documentos");
+        validateRoleCompetencyAndLotStateForMutation(lot, doc.getTipo(), userRole, hasDocumentAnnulAuthority,
+                "editar metadatos de documentos");
 
         String oldName = doc.getNombre();
         doc.setNombre(cleanName);
@@ -856,5 +931,84 @@ public class DocumentService {
                     "BLOQUEO P0: No se pueden " + actionLabel + " porque el lote " + lot.getCodigo()
                             + " cuenta con Certificación Sanitaria SANIPES APROBADA (" + cert.getNumeroCertificado() + ").");
         }
+    }
+
+    private String normalizeRole(String rawRole) {
+        if (rawRole == null || rawRole.isBlank()) {
+            return "";
+        }
+        return rawRole.trim().toUpperCase().replace("ROLE_", "");
+    }
+
+    private boolean hasValidPhysicalFile(Document doc) {
+        if (doc == null || doc.getFilePath() == null || doc.getFilePath().trim().isEmpty()) {
+            return false;
+        }
+        try {
+            Resource res = fileStorageService.loadFileAsResource(doc.getFilePath());
+            return res != null && res.exists();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * Separación de funciones y mínimo privilegio documental (RC.4):
+     * - Valida competencia por tipo documental según el rol.
+     * - Protege expedientes ya validados (READY_FOR_CERTIFICATION / IN_CERTIFICATION) frente a mutaciones de operarios.
+     */
+    private void validateRoleCompetencyAndLotStateForMutation(
+            Lot lot,
+            String rawDocType,
+            String userRole,
+            boolean hasDocumentAnnulAuthority,
+            String actionLabel) {
+        String role = normalizeRole(userRole);
+        String docType = rawDocType != null ? rawDocType.trim().toUpperCase() : "OTRO";
+        LotStatus current = LotStatus.fromString(lot.getEstado());
+        boolean isPostValidation = current == LotStatus.READY_FOR_CERTIFICATION || current == LotStatus.IN_CERTIFICATION;
+
+        if ("SUPERADMIN".equals(role) || "ADMINISTRADOR".equals(role)) {
+            return;
+        }
+
+        if ("PRODUCCION".equals(role)) {
+            if (!PRODUCCION_DOC_TYPES.contains(docType)) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                        "Permiso denegado: PRODUCCION solo puede gestionar documentos de su competencia (DECLARACION_JURADA, TICKET_PESAJE, OTRO), no " + docType + ".");
+            }
+            if (isPostValidation) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "BLOQUEO DE SEPARACIÓN DE FUNCIONES: No puede " + actionLabel + " en un expediente ya validado por QA ("
+                                + current.getEtiqueta() + "). Solicite intervención a Responsable QA o ADMINISTRADOR.");
+            }
+            return;
+        }
+
+        if ("LOGISTICA".equals(role)) {
+            if (!LOGISTICA_DOC_TYPES.contains(docType)) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                        "Permiso denegado: LOGISTICA solo puede gestionar documentos de su competencia (CERTIFICADO_ORIGEN, REGISTRO_SANITARIO, OTRO) y no puede alterar " + docType + ".");
+            }
+            return;
+        }
+
+        if ("QA".equals(role)) {
+            if (!hasDocumentAnnulAuthority) {
+                if (!QA_BASE_DOC_TYPES.contains(docType)) {
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                            "Permiso denegado: QA operativo solo puede gestionar documentos técnicos de calidad (INFORME_ENSAYO, REGISTRO_SANITARIO, OTRO), no " + docType + ".");
+                }
+                if (isPostValidation) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT,
+                            "BLOQUEO DE SEPARACIÓN DE FUNCIONES: El expediente ya se encuentra en " + current.getEtiqueta()
+                                    + ". Solo un Responsable QA expresamente autorizado o ADMINISTRADOR puede modificar documentos en estados post-validación.");
+                }
+            }
+            return;
+        }
+
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                "Permiso denegado: el rol " + (role.isEmpty() ? "DESCONOCIDO" : role) + " no está autorizado para " + actionLabel + ".");
     }
 }
