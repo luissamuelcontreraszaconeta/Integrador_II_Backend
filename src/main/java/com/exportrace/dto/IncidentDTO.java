@@ -3,6 +3,8 @@ package com.exportrace.dto;
 import com.exportrace.entity.IncidentReport;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * DTO de salida seguro para IncidentReport.
@@ -41,6 +43,8 @@ public class IncidentDTO {
     private Long attachmentSize;
     private Boolean hasAttachment;
     private Boolean jiraAttachmentSynced;
+    private List<SupportAttachmentDTO> attachments = new ArrayList<>();
+    private Integer attachmentsPendingSyncCount = 0;
     private String reporterUsername;
     private String reporterRole;
     private LocalDateTime createdAt;
@@ -208,6 +212,30 @@ public class IncidentDTO {
 
     public Boolean getJiraAttachmentSynced() { return jiraAttachmentSynced; }
     public void setJiraAttachmentSynced(Boolean jiraAttachmentSynced) { this.jiraAttachmentSynced = jiraAttachmentSynced; }
+
+    public List<SupportAttachmentDTO> getAttachments() { return attachments; }
+    public void setAttachments(List<SupportAttachmentDTO> attachments) {
+        this.attachments = attachments != null ? new ArrayList<>(attachments) : new ArrayList<>();
+        if (!this.attachments.isEmpty()) {
+            this.hasAttachment = true;
+            long pending = this.attachments.stream()
+                    .filter(a -> !a.isPiiPurged() && !"SYNCED".equalsIgnoreCase(a.getSyncStatus()))
+                    .count();
+            this.attachmentsPendingSyncCount = (int) pending;
+            this.jiraAttachmentSynced = (pending == 0);
+            if (this.attachmentOriginalName == null || this.attachmentOriginalName.isBlank()) {
+                SupportAttachmentDTO first = this.attachments.get(0);
+                this.attachmentOriginalName = first.getOriginalName();
+                this.attachmentMimeType = first.getMimeType();
+                this.attachmentSize = first.getFileSize();
+            }
+        } else {
+            this.attachmentsPendingSyncCount = 0;
+        }
+    }
+
+    public Integer getAttachmentsPendingSyncCount() { return attachmentsPendingSyncCount; }
+    public void setAttachmentsPendingSyncCount(Integer attachmentsPendingSyncCount) { this.attachmentsPendingSyncCount = attachmentsPendingSyncCount; }
 
     public String getReporterUsername() { return reporterUsername; }
     public void setReporterUsername(String reporterUsername) { this.reporterUsername = reporterUsername; }

@@ -5,6 +5,7 @@ import com.exportrace.dto.IncidentDTO;
 import com.exportrace.entity.IncidentReport;
 import com.exportrace.entity.User;
 import com.exportrace.entity.enums.JiraSyncStatus;
+import com.exportrace.entity.enums.SupportEntityType;
 import com.exportrace.repository.IncidentReportRepository;
 import com.exportrace.repository.UserRepository;
 import jakarta.servlet.http.HttpServletRequest;
@@ -63,6 +64,9 @@ public class IncidentSyncService {
 
     @Autowired
     private FileStorageService fileStorageService;
+
+    @Autowired
+    private SupportAttachmentService supportAttachmentService;
 
     /**
      * Sincroniza una incidencia local ya persistida hacia Jira Service Management.
@@ -152,8 +156,8 @@ public class IncidentSyncService {
                     jiraIncidentService.findByCorrelationId(snapshot.getCorrelationId());
 
             if (lookupOutcome.getStatus() == JiraIncidentService.LookupStatus.FOUND_SINGLE) {
-                // Ticket ya existía en Jira (ej. creado antes de un timeout previo): recuperar sin duplicar
-                return recordRecoveredDuplicateOutcome(
+                // Ticket ya existía en Jira (ej. creado antes de un timeout previo): recuperar sin duplicar y sincronizar evidencias pendientes
+                IncidentDTO recoveredDto = recordRecoveredDuplicateOutcome(
                         incidentId,
                         actorUserId,
                         resolvedActorName,
@@ -162,6 +166,17 @@ public class IncidentSyncService {
                         lookupOutcome.getRequestId(),
                         httpRequest
                 );
+                supportAttachmentService.syncPendingAttachmentsForEntity(
+                        SupportEntityType.INCIDENT,
+                        incidentId,
+                        snapshot.getCode(),
+                        lookupOutcome.getIssueKey(),
+                        actorUserId,
+                        resolvedActorName,
+                        resolvedActorRole,
+                        httpRequest
+                );
+                return enrichIncidentDto(incidentId, recoveredDto, SupportAttachmentService.isAdminRole(resolvedActorRole));
             }
 
             if (lookupOutcome.getStatus() == JiraIncidentService.LookupStatus.DUPLICATE_CONFLICT) {
@@ -188,6 +203,19 @@ public class IncidentSyncService {
                         httpRequest
                 );
             }
+        } else {
+            // Ticket ya sincronizado previamente: reintentar únicamente evidencias pendientes sin duplicar el ticket
+            supportAttachmentService.syncPendingAttachmentsForEntity(
+                    SupportEntityType.INCIDENT,
+                    incidentId,
+                    snapshot.getCode(),
+                    snapshot.getJiraIssueKey(),
+                    actorUserId,
+                    resolvedActorName,
+                    resolvedActorRole,
+                    httpRequest
+            );
+            return enrichIncidentDto(incidentId, null, SupportAttachmentService.isAdminRole(resolvedActorRole));
         }
 
         // 4. Consultar metadata de campos del Request Type en Jira (fuera de transacción de BD)
@@ -209,31 +237,27 @@ public class IncidentSyncService {
                 jiraIncidentService.createCustomerRequest(snapshot, fieldsOutcome.getMetadata());
 
         if (createOutcome.isCreated()) {
-            boolean attachmentUploaded = false;
-            if (snapshot.getAttachmentStoredPath() != null && !snapshot.getAttachmentStoredPath().isBlank()
-                    && !Boolean.TRUE.equals(snapshot.getJiraAttachmentSynced())) {
-                try {
-                    org.springframework.core.io.Resource res = fileStorageService.loadFileAsResource(snapshot.getAttachmentStoredPath());
-                    attachmentUploaded = jiraIncidentService.uploadAttachmentToJiraIssue(
-                            createOutcome.getIssueKey(),
-                            res,
-                            snapshot.getAttachmentOriginalName()
-                    );
-                } catch (Exception ex) {
-                    log.warn("[IncidentSyncService] Evidencia local preservada para {}, envío a Jira omitido: {}",
-                            snapshot.getCode(), ex.getMessage());
-                }
-            }
-            return recordSyncedOutcome(
+            boolean allAttachmentsSynced = supportAttachmentService.syncPendingAttachmentsForEntity(
+                    SupportEntityType.INCIDENT,
+                    incidentId,
+                    snapshot.getCode(),
+                    createOutcome.getIssueKey(),
+                    actorUserId,
+                    resolvedActorName,
+                    resolvedActorRole,
+                    httpRequest
+            );
+            IncidentDTO synced = recordSyncedOutcome(
                     incidentId,
                     actorUserId,
                     resolvedActorName,
                     resolvedActorRole,
                     createOutcome.getIssueKey(),
                     createOutcome.getRequestId(),
-                    attachmentUploaded,
+                    allAttachmentsSynced,
                     httpRequest
             );
+            return enrichIncidentDto(incidentId, synced, SupportAttachmentService.isAdminRole(resolvedActorRole));
         }
 
         return recordFailureOutcome(
@@ -288,16 +312,18 @@ public class IncidentSyncService {
                             "Incidencia no encontrada con ID: " + incidentId));
 
             boolean hasIssueKey = incident.getJiraIssueKey() != null && !incident.getJiraIssueKey().isBlank();
+            boolean hasPendingAttachments = supportAttachmentService.hasPendingAttachments(
+                    SupportEntityType.INCIDENT, incident.getId());
             JiraSyncStatus currentSyncStatus = incident.getSyncStatus() != null
                     ? incident.getSyncStatus()
                     : JiraSyncStatus.PENDING;
 
-            if (hasIssueKey && currentSyncStatus == JiraSyncStatus.SYNCED) {
+            if (hasIssueKey && currentSyncStatus == JiraSyncStatus.SYNCED && !hasPendingAttachments) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT,
                         "La incidencia " + incident.getCode() + " ya se encuentra sincronizada con Jira (" + incident.getJiraIssueKey() + ").");
             }
 
-            if (!RETRYABLE_SYNC_STATUSES.contains(currentSyncStatus)) {
+            if (!hasPendingAttachments && !RETRYABLE_SYNC_STATUSES.contains(currentSyncStatus)) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT,
                         "El estado de sincronización actual (" + currentSyncStatus + ") no admite reintento manual.");
             }
@@ -327,6 +353,22 @@ public class IncidentSyncService {
         });
 
         return syncIncident(incidentId, adminUser.getId(), actorName, roleName, httpRequest);
+    }
+
+    private IncidentDTO enrichIncidentDto(Long incidentId, IncidentDTO fallback, boolean includeInternal) {
+        return transactionTemplate.execute(status -> {
+            IncidentDTO dto = incidentReportRepository.findById(incidentId)
+                    .map(IncidentDTO::new)
+                    .orElse(fallback);
+            if (dto != null) {
+                var attachments = supportAttachmentService.listVisibleAttachments(
+                        SupportEntityType.INCIDENT, incidentId, includeInternal);
+                if (!attachments.isEmpty()) {
+                    dto.setAttachments(attachments);
+                }
+            }
+            return dto;
+        });
     }
 
     private IncidentDTO recordSyncedOutcome(

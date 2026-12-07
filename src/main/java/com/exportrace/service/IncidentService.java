@@ -3,8 +3,10 @@ package com.exportrace.service;
 import com.exportrace.config.JiraProperties;
 import com.exportrace.dto.CreateIncidentRequest;
 import com.exportrace.dto.IncidentDTO;
+import com.exportrace.dto.SupportAttachmentDTO;
 import com.exportrace.entity.IncidentReport;
 import com.exportrace.entity.Lot;
+import com.exportrace.entity.SupportAttachment;
 import com.exportrace.entity.User;
 import com.exportrace.entity.enums.*;
 import com.exportrace.repository.IncidentReportRepository;
@@ -83,6 +85,9 @@ public class IncidentService {
     @Autowired
     private JiraIncidentService jiraIncidentService;
 
+    @Autowired
+    private SupportAttachmentService supportAttachmentService;
+
     /**
      * Flujo Fase A + Fase C (Manual y Contextual):
      * 1. TRANSACCIÓN LOCAL: Guarda primero IncidentReport, auditoría INCIDENT_CREATED y notificación local.
@@ -91,12 +96,24 @@ public class IncidentService {
      *    Si Jira falla o hace timeout, conserva la incidencia local intacta y marca RETRY_PENDING o ERROR.
      */
     public IncidentDTO createIncident(CreateIncidentRequest req, String userEmail, HttpServletRequest httpRequest) {
-        return createIncident(req, null, userEmail, httpRequest);
+        return createIncident(req, (List<org.springframework.web.multipart.MultipartFile>) null, null, userEmail, httpRequest);
     }
 
     public IncidentDTO createIncident(
             CreateIncidentRequest req,
             org.springframework.web.multipart.MultipartFile attachmentFile,
+            String userEmail,
+            HttpServletRequest httpRequest) {
+        List<org.springframework.web.multipart.MultipartFile> files = attachmentFile != null && !attachmentFile.isEmpty()
+                ? List.of(attachmentFile)
+                : List.of();
+        return createIncident(req, files, null, userEmail, httpRequest);
+    }
+
+    public IncidentDTO createIncident(
+            CreateIncidentRequest req,
+            List<org.springframework.web.multipart.MultipartFile> attachmentFiles,
+            String rawVisibility,
             String userEmail,
             HttpServletRequest httpRequest) {
 
@@ -136,7 +153,7 @@ public class IncidentService {
         }
 
         try {
-            IncidentDTO result = executeCreateIncident(req, attachmentFile, userEmail, httpRequest);
+            IncidentDTO result = executeCreateIncident(req, attachmentFiles, rawVisibility, userEmail, httpRequest);
             if (ownedEntry != null) {
                 ownedEntry.expiresAtMillis = System.currentTimeMillis() + IDEMPOTENCY_TTL_MILLIS;
                 ownedEntry.future.complete(result);
@@ -153,12 +170,21 @@ public class IncidentService {
 
     private IncidentDTO executeCreateIncident(
             CreateIncidentRequest req,
-            org.springframework.web.multipart.MultipartFile attachmentFile,
+            List<org.springframework.web.multipart.MultipartFile> attachmentFiles,
+            String rawVisibility,
             String userEmail,
             HttpServletRequest httpRequest) {
 
-        final FileStorageService.StoredFile storedAttachment = (attachmentFile != null && !attachmentFile.isEmpty())
-                ? storeIncidentAttachment(attachmentFile)
+        User preAuthUser = getActiveAuthenticatedUser(userEmail);
+        String preAuthRole = preAuthUser.getRole() != null && preAuthUser.getRole().getNombre() != null
+                ? preAuthUser.getRole().getNombre()
+                : "USUARIO";
+        AttachmentVisibility visibility = supportAttachmentService.parseAndAuthorizeVisibility(rawVisibility, preAuthRole);
+        final List<SupportAttachmentService.PreparedAttachment> preparedAttachments =
+                supportAttachmentService.validateAndStoreFiles(
+                        SupportEntityType.INCIDENT, null, attachmentFiles, visibility);
+        final FileStorageService.StoredFile storedAttachment = !preparedAttachments.isEmpty()
+                ? preparedAttachments.get(0).storedFile()
                 : null;
 
         LocalCreationContext localContext = null;
@@ -166,7 +192,7 @@ public class IncidentService {
         for (int attempt = 1; attempt <= maxRetries; attempt++) {
             try {
                 localContext = transactionTemplate.execute(status ->
-                        saveLocalIncidentInTransaction(req, storedAttachment, userEmail, httpRequest));
+                        saveLocalIncidentInTransaction(req, storedAttachment, preparedAttachments, userEmail, httpRequest));
                 break;
             } catch (DataIntegrityViolationException dive) {
                 log.warn("[IncidentService] Collision detected on incident code generation (attempt {}/{}). Retrying in fresh transaction...",
@@ -183,30 +209,34 @@ public class IncidentService {
                     "No fue posible completar el registro local de la incidencia.");
         }
 
+        boolean includeInternal = SupportAttachmentService.isAdminRole(localContext.reporterRole);
         if (!jiraProperties.isEnabled()) {
-            return localContext.dto;
+            return enrichIncidentDto(localContext.dto, includeInternal);
         }
 
         try {
-            return incidentSyncService.syncIncident(
+            IncidentDTO synced = incidentSyncService.syncIncident(
                     localContext.dto.getId(),
                     localContext.reporterId,
                     localContext.reporterFullName,
                     localContext.reporterRole,
                     httpRequest
             );
+            return enrichIncidentDto(synced, includeInternal);
         } catch (Exception ex) {
             log.warn("[IncidentService] La incidencia local {} fue preservada tras una excepción durante la sincronización con Jira.",
                     localContext.dto.getCode());
-            return incidentReportRepository.findById(localContext.dto.getId())
+            IncidentDTO fallback = incidentReportRepository.findById(localContext.dto.getId())
                     .map(IncidentDTO::new)
                     .orElse(localContext.dto);
+            return enrichIncidentDto(fallback, includeInternal);
         }
     }
 
     private LocalCreationContext saveLocalIncidentInTransaction(
             CreateIncidentRequest req,
             FileStorageService.StoredFile storedAttachment,
+            List<SupportAttachmentService.PreparedAttachment> preparedAttachments,
             String userEmail,
             HttpServletRequest httpRequest) {
         if (userEmail == null || userEmail.isBlank()) {
@@ -332,6 +362,20 @@ public class IncidentService {
 
         IncidentReport saved = incidentReportRepository.saveAndFlush(incident);
 
+        if (preparedAttachments != null && !preparedAttachments.isEmpty()) {
+            supportAttachmentService.registerStoredAttachmentsInTx(
+                    SupportEntityType.INCIDENT,
+                    saved.getId(),
+                    saved.getCode(),
+                    saved.getJiraIssueKey(),
+                    preparedAttachments,
+                    reporter,
+                    fullName,
+                    roleName,
+                    httpRequest
+            );
+        }
+
         // 7. Emitir auditoría inmutable INCIDENT_CREATED (sin almacenar descripción completa sensible)
         String auditMetadata = String.format("code=%s, category=%s (%s), impact=%s, urgency=%s, priority=%s, status=%s, syncStatus=%s",
                 saved.getCode(),
@@ -402,9 +446,13 @@ public class IncidentService {
     @Transactional(readOnly = true)
     public List<IncidentDTO> getMyIncidents(String userEmail) {
         User user = getActiveAuthenticatedUser(userEmail);
+        String roleName = user.getRole() != null && user.getRole().getNombre() != null
+                ? user.getRole().getNombre()
+                : "USUARIO";
+        boolean includeInternal = SupportAttachmentService.isAdminRole(roleName);
         return incidentReportRepository.findByReporterUserIdOrderByCreatedAtDesc(user.getId())
                 .stream()
-                .map(IncidentDTO::new)
+                .map(inc -> enrichIncidentDto(new IncidentDTO(inc), includeInternal))
                 .collect(Collectors.toList());
     }
 
@@ -447,7 +495,7 @@ public class IncidentService {
             throw new AccessDeniedException("Acceso denegado: No tiene autorización para consultar incidencias reportadas por otro usuario.");
         }
 
-        return new IncidentDTO(incident);
+        return enrichIncidentDto(new IncidentDTO(incident), isAdminOrSuperAdmin);
     }
 
     /**
@@ -466,8 +514,20 @@ public class IncidentService {
 
         return incidentReportRepository.findAllByOrderByCreatedAtDesc()
                 .stream()
-                .map(IncidentDTO::new)
+                .map(inc -> enrichIncidentDto(new IncidentDTO(inc), true))
                 .collect(Collectors.toList());
+    }
+
+    private IncidentDTO enrichIncidentDto(IncidentDTO dto, boolean includeInternal) {
+        if (dto == null || dto.getId() == null) {
+            return dto;
+        }
+        List<SupportAttachmentDTO> list = supportAttachmentService.listVisibleAttachments(
+                SupportEntityType.INCIDENT, dto.getId(), includeInternal);
+        if (!list.isEmpty()) {
+            dto.setAttachments(list);
+        }
+        return dto;
     }
 
     private User getActiveAuthenticatedUser(String userEmail) {
@@ -526,6 +586,18 @@ public class IncidentService {
             org.springframework.web.multipart.MultipartFile file,
             String userEmail,
             HttpServletRequest httpRequest) {
+        if (file == null || file.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Debe proporcionar un archivo o captura válida.");
+        }
+        return uploadAttachments(id, List.of(file), null, userEmail, httpRequest);
+    }
+
+    public IncidentDTO uploadAttachments(
+            Long id,
+            List<org.springframework.web.multipart.MultipartFile> files,
+            String rawVisibility,
+            String userEmail,
+            HttpServletRequest httpRequest) {
 
         User currentUser = getActiveAuthenticatedUser(userEmail);
         IncidentReport inc = incidentReportRepository.findById(id)
@@ -535,65 +607,109 @@ public class IncidentService {
         String roleName = currentUser.getRole() != null && currentUser.getRole().getNombre() != null
                 ? currentUser.getRole().getNombre()
                 : "USUARIO";
-        boolean isAdminOrSuperAdmin = "ADMINISTRADOR".equalsIgnoreCase(roleName) || "SUPERADMIN".equalsIgnoreCase(roleName);
+        String fullName = resolveUserDisplayName(currentUser);
+        boolean isAdminOrSuperAdmin = SupportAttachmentService.isAdminRole(roleName);
         boolean isOwner = inc.getReporterUser() != null
                 && inc.getReporterUser().getId() != null
                 && inc.getReporterUser().getId().equals(currentUser.getId());
 
         if (!isOwner && !isAdminOrSuperAdmin) {
+            supportAttachmentService.auditAccessDenied(
+                    currentUser, fullName, roleName, inc.getId(), inc.getCode(),
+                    "Acceso denegado al adjuntar evidencias en incidencia ajena", httpRequest);
             throw new AccessDeniedException("Acceso denegado: No tiene autorización para adjuntar evidencias a esta incidencia.");
         }
 
-        if (file == null || file.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Debe proporcionar un archivo o captura válida.");
+        if (files == null || files.stream().noneMatch(f -> f != null && !f.isEmpty())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Debe proporcionar al menos un archivo o captura válida.");
         }
 
-        FileStorageService.StoredFile stored = storeIncidentAttachment(file);
+        AttachmentVisibility visibility = supportAttachmentService.parseAndAuthorizeVisibility(rawVisibility, roleName);
+        List<SupportAttachmentService.PreparedAttachment> prepared =
+                supportAttachmentService.validateAndStoreFiles(SupportEntityType.INCIDENT, id, files, visibility);
 
         IncidentReport updated = transactionTemplate.execute(status -> {
             IncidentReport entity = incidentReportRepository.findById(id).orElseThrow();
-            entity.setAttachmentOriginalName(stored.originalFileName());
-            entity.setAttachmentStoredPath(stored.relativeStoragePath());
-            entity.setAttachmentMimeType(stored.mimeType());
-            entity.setAttachmentSize(stored.fileSize());
-            entity.setAttachmentSha256(stored.sha256());
-            entity.setJiraAttachmentSynced(false);
-            entity.setUpdatedAt(LocalDateTime.now());
-            return incidentReportRepository.saveAndFlush(entity);
+            if (!prepared.isEmpty()) {
+                supportAttachmentService.registerStoredAttachmentsInTx(
+                        SupportEntityType.INCIDENT,
+                        entity.getId(),
+                        entity.getCode(),
+                        entity.getJiraIssueKey(),
+                        prepared,
+                        currentUser,
+                        fullName,
+                        roleName,
+                        httpRequest
+                );
+                FileStorageService.StoredFile first = prepared.get(0).storedFile();
+                if (entity.getAttachmentStoredPath() == null || entity.getAttachmentStoredPath().isBlank()) {
+                    entity.setAttachmentOriginalName(first.originalFileName());
+                    entity.setAttachmentStoredPath(first.relativeStoragePath());
+                    entity.setAttachmentMimeType(first.mimeType());
+                    entity.setAttachmentSize(first.fileSize());
+                    entity.setAttachmentSha256(first.sha256());
+                }
+                entity.setJiraAttachmentSynced(false);
+                entity.setUpdatedAt(LocalDateTime.now());
+                return incidentReportRepository.saveAndFlush(entity);
+            }
+            return entity;
         });
 
         if (jiraProperties.isEnabled() && updated != null && updated.getJiraIssueKey() != null && !updated.getJiraIssueKey().isBlank()) {
-            try {
-                org.springframework.core.io.Resource res = fileStorageService.loadFileAsResource(updated.getAttachmentStoredPath());
-                boolean uploaded = jiraIncidentService.uploadAttachmentToJiraIssue(
-                        updated.getJiraIssueKey(),
-                        res,
-                        updated.getAttachmentOriginalName()
-                );
-                if (uploaded) {
-                    transactionTemplate.executeWithoutResult(status -> {
-                        IncidentReport entity = incidentReportRepository.findById(id).orElse(null);
-                        if (entity != null) {
-                            entity.setJiraAttachmentSynced(true);
-                            incidentReportRepository.saveAndFlush(entity);
-                        }
-                    });
-                }
-            } catch (Exception ex) {
-                log.warn("[IncidentService] Evidencia local guardada para {}, pendiente de envío a Jira ({}).",
-                        updated.getCode(), ex.getMessage());
-            }
+            supportAttachmentService.syncPendingAttachmentsForEntity(
+                    SupportEntityType.INCIDENT,
+                    updated.getId(),
+                    updated.getCode(),
+                    updated.getJiraIssueKey(),
+                    currentUser.getId(),
+                    fullName,
+                    roleName,
+                    httpRequest
+            );
         }
 
         IncidentReport refreshed = incidentReportRepository.findById(id).orElse(updated);
-        return new IncidentDTO(refreshed);
+        return enrichIncidentDto(new IncidentDTO(refreshed), isAdminOrSuperAdmin);
+    }
+
+    @Transactional(noRollbackFor = AccessDeniedException.class)
+    public List<SupportAttachmentDTO> listAttachments(Long id, String userEmail, HttpServletRequest httpRequest) {
+        IncidentDTO dto = getIncidentById(id, userEmail, httpRequest);
+        return dto.getAttachments();
     }
 
     public record AttachmentDownload(org.springframework.core.io.Resource resource, String originalName, String mimeType) {}
 
-    @Transactional(readOnly = true)
-    public AttachmentDownload downloadAttachment(Long id, String userEmail, HttpServletRequest httpRequest) {
+    @Transactional(noRollbackFor = AccessDeniedException.class)
+    public AttachmentDownload downloadAttachmentById(Long id, Long attachmentId, String userEmail, HttpServletRequest httpRequest) {
+        User currentUser = getActiveAuthenticatedUser(userEmail);
         IncidentDTO dto = getIncidentById(id, userEmail, httpRequest);
+        String roleName = currentUser.getRole() != null && currentUser.getRole().getNombre() != null
+                ? currentUser.getRole().getNombre()
+                : "USUARIO";
+        SupportAttachmentService.DownloadedSupportAttachment downloaded =
+                supportAttachmentService.downloadAttachmentById(
+                        SupportEntityType.INCIDENT,
+                        dto.getId(),
+                        attachmentId,
+                        dto.getCode(),
+                        currentUser,
+                        resolveUserDisplayName(currentUser),
+                        roleName,
+                        httpRequest
+                );
+        return new AttachmentDownload(downloaded.resource(), downloaded.originalName(), downloaded.mimeType());
+    }
+
+    @Transactional(noRollbackFor = AccessDeniedException.class)
+    public AttachmentDownload downloadAttachment(Long id, String userEmail, HttpServletRequest httpRequest) {
+        User currentUser = getActiveAuthenticatedUser(userEmail);
+        IncidentDTO dto = getIncidentById(id, userEmail, httpRequest);
+        if (dto.getAttachments() != null && !dto.getAttachments().isEmpty()) {
+            return downloadAttachmentById(id, dto.getAttachments().get(0).getId(), userEmail, httpRequest);
+        }
         IncidentReport inc = incidentReportRepository.findById(dto.getId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Incidencia no encontrada."));
 
@@ -605,6 +721,14 @@ public class IncidentService {
         String mimeType = inc.getAttachmentMimeType() != null ? inc.getAttachmentMimeType() : "application/octet-stream";
         String originalName = inc.getAttachmentOriginalName() != null ? inc.getAttachmentOriginalName() : "evidencia-incidencia.png";
         return new AttachmentDownload(resource, originalName, mimeType);
+    }
+
+    private String resolveUserDisplayName(User user) {
+        String fullName = user.getNombre() != null ? user.getNombre().trim() : "";
+        if (user.getApellido() != null && !user.getApellido().isBlank()) {
+            fullName = (fullName + " " + user.getApellido().trim()).trim();
+        }
+        return fullName.isEmpty() ? user.getEmail() : fullName;
     }
 
     private FileStorageService.StoredFile storeIncidentAttachment(org.springframework.web.multipart.MultipartFile file) {

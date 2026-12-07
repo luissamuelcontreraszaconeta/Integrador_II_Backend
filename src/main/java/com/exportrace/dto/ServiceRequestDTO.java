@@ -71,6 +71,8 @@ public class ServiceRequestDTO {
     private Integer syncAttempts;
 
     private List<ServiceRequestCommentDTO> comments = new ArrayList<>();
+    private List<SupportAttachmentDTO> attachments = new ArrayList<>();
+    private Integer attachmentsPendingSyncCount = 0;
 
     public ServiceRequestDTO() {}
 
@@ -328,5 +330,29 @@ public class ServiceRequestDTO {
     public void setSyncAttempts(Integer syncAttempts) { this.syncAttempts = syncAttempts; }
 
     public List<ServiceRequestCommentDTO> getComments() { return comments; }
-    public void setComments(List<ServiceRequestCommentDTO> comments) { this.comments = comments != null ? comments : new ArrayList<>(); }
+    public void setComments(List<ServiceRequestCommentDTO> comments) { this.comments = comments != null ? new ArrayList<>(comments) : new ArrayList<>(); }
+
+    public List<SupportAttachmentDTO> getAttachments() { return attachments; }
+    public void setAttachments(List<SupportAttachmentDTO> attachments) {
+        this.attachments = attachments != null ? new ArrayList<>(attachments) : new ArrayList<>();
+        if (!this.attachments.isEmpty()) {
+            this.hasAttachment = true;
+            long pending = this.attachments.stream()
+                    .filter(a -> !a.isPiiPurged() && !"SYNCED".equalsIgnoreCase(a.getSyncStatus()))
+                    .count();
+            this.attachmentsPendingSyncCount = (int) pending;
+            this.jiraAttachmentSynced = (pending == 0);
+            if (this.attachmentOriginalName == null || this.attachmentOriginalName.isBlank()) {
+                SupportAttachmentDTO first = this.attachments.get(0);
+                this.attachmentOriginalName = first.getOriginalName();
+                this.attachmentMimeType = first.getMimeType();
+                this.attachmentSize = first.getFileSize();
+            }
+        } else {
+            this.attachmentsPendingSyncCount = 0;
+        }
+    }
+
+    public Integer getAttachmentsPendingSyncCount() { return attachmentsPendingSyncCount; }
+    public void setAttachmentsPendingSyncCount(Integer attachmentsPendingSyncCount) { this.attachmentsPendingSyncCount = attachmentsPendingSyncCount; }
 }

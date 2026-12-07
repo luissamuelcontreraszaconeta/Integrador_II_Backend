@@ -7,6 +7,7 @@ import com.exportrace.entity.ServiceRequest;
 import com.exportrace.entity.ServiceRequestComment;
 import com.exportrace.entity.User;
 import com.exportrace.entity.enums.JiraSyncStatus;
+import com.exportrace.entity.enums.SupportEntityType;
 import com.exportrace.repository.ServiceRequestCommentRepository;
 import com.exportrace.repository.ServiceRequestRepository;
 import com.exportrace.repository.UserRepository;
@@ -60,6 +61,9 @@ public class ServiceRequestSyncService {
 
     @Autowired
     private FileStorageService fileStorageService;
+
+    @Autowired
+    private SupportAttachmentService supportAttachmentService;
 
     @Autowired
     private AuditService auditService;
@@ -151,7 +155,8 @@ public class ServiceRequestSyncService {
                     jiraServiceRequestService.findByCorrelationId(snapshot.getCorrelationId());
 
             if (lookupOutcome.getStatus() == JiraIncidentService.LookupStatus.FOUND_SINGLE) {
-                boolean attachmentSynced = tryUploadAttachmentIfPresent(snapshot, lookupOutcome.getIssueKey());
+                boolean attachmentSynced = syncAttachmentsViaJsm(
+                        snapshot, lookupOutcome.getIssueKey(), actorUserId, resolvedActorName, resolvedActorRole, httpRequest);
                 return recordRecoveredDuplicateOutcome(
                         serviceRequestId,
                         actorUserId,
@@ -187,6 +192,15 @@ public class ServiceRequestSyncService {
                         httpRequest
                 );
             }
+        } else {
+            // Ticket ya sincronizado previamente: reintentar únicamente evidencias pendientes sin duplicar ticket
+            syncAttachmentsViaJsm(
+                    snapshot, snapshot.getJiraIssueKey(), actorUserId, resolvedActorName, resolvedActorRole, httpRequest);
+            boolean includeInternal = SupportAttachmentService.isAdminRole(resolvedActorRole);
+            return transactionTemplate.execute(status -> {
+                ServiceRequest refreshed = serviceRequestRepository.findById(serviceRequestId).orElse(snapshot);
+                return buildDtoWithComments(refreshed, includeInternal);
+            });
         }
 
         // 4. Consultar metadata de campos del Request Type correspondiente en Jira
@@ -210,7 +224,8 @@ public class ServiceRequestSyncService {
                 jiraServiceRequestService.createCustomerRequest(snapshot, fieldsOutcome.getMetadata());
 
         if (createOutcome.isCreated()) {
-            boolean attachmentSynced = tryUploadAttachmentIfPresent(snapshot, createOutcome.getIssueKey());
+            boolean attachmentSynced = syncAttachmentsViaJsm(
+                    snapshot, createOutcome.getIssueKey(), actorUserId, resolvedActorName, resolvedActorRole, httpRequest);
             return recordSyncedOutcome(
                     serviceRequestId,
                     actorUserId,
@@ -234,29 +249,26 @@ public class ServiceRequestSyncService {
         );
     }
 
-    private boolean tryUploadAttachmentIfPresent(ServiceRequest snapshot, String jiraIssueKey) {
+    private boolean syncAttachmentsViaJsm(
+            ServiceRequest snapshot,
+            String jiraIssueKey,
+            Long actorUserId,
+            String actorName,
+            String actorRole,
+            HttpServletRequest httpRequest) {
         if (snapshot == null || jiraIssueKey == null || jiraIssueKey.isBlank()) {
             return false;
         }
-        if (Boolean.TRUE.equals(snapshot.getJiraAttachmentSynced())) {
-            return true;
-        }
-        String storedPath = snapshot.getAttachmentStoredPath();
-        if (storedPath == null || storedPath.isBlank()) {
-            return false;
-        }
-        try {
-            Resource resource = fileStorageService.loadFileAsResource(storedPath);
-            return jiraServiceRequestService.uploadAttachmentToJiraIssue(
-                    jiraIssueKey,
-                    resource,
-                    snapshot.getAttachmentOriginalName()
-            );
-        } catch (Exception ex) {
-            log.warn("[ServiceRequestSyncService] No se pudo cargar o subir adjunto para {}: {}",
-                    snapshot.getCode(), ex.getMessage());
-            return false;
-        }
+        return supportAttachmentService.syncPendingAttachmentsForEntity(
+                SupportEntityType.SERVICE_REQUEST,
+                snapshot.getId(),
+                snapshot.getCode(),
+                jiraIssueKey,
+                actorUserId,
+                actorName,
+                actorRole,
+                httpRequest
+        );
     }
 
     /**
@@ -494,16 +506,18 @@ public class ServiceRequestSyncService {
                             "Solicitud de servicio no encontrada con ID: " + serviceRequestId));
 
             boolean hasIssueKey = sr.getJiraIssueKey() != null && !sr.getJiraIssueKey().isBlank();
+            boolean hasPendingAttachments = supportAttachmentService.hasPendingAttachments(
+                    SupportEntityType.SERVICE_REQUEST, sr.getId());
             JiraSyncStatus currentSyncStatus = sr.getSyncStatus() != null
                     ? sr.getSyncStatus()
                     : JiraSyncStatus.PENDING;
 
-            if (hasIssueKey && currentSyncStatus == JiraSyncStatus.SYNCED) {
+            if (hasIssueKey && currentSyncStatus == JiraSyncStatus.SYNCED && !hasPendingAttachments) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT,
                         "La solicitud " + sr.getCode() + " ya se encuentra sincronizada con Jira (" + sr.getJiraIssueKey() + ").");
             }
 
-            if (!RETRYABLE_SYNC_STATUSES.contains(currentSyncStatus)) {
+            if (!hasPendingAttachments && !RETRYABLE_SYNC_STATUSES.contains(currentSyncStatus)) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT,
                         "El estado de sincronización actual (" + currentSyncStatus + ") no admite reintento manual.");
             }
@@ -590,7 +604,7 @@ public class ServiceRequestSyncService {
                     httpRequest
             );
 
-            return buildDtoWithComments(saved);
+            return buildDtoWithComments(saved, SupportAttachmentService.isAdminRole(actorRole));
         });
     }
 
@@ -647,7 +661,7 @@ public class ServiceRequestSyncService {
                     httpRequest
             );
 
-            return buildDtoWithComments(saved);
+            return buildDtoWithComments(saved, SupportAttachmentService.isAdminRole(actorRole));
         });
     }
 
@@ -755,6 +769,10 @@ public class ServiceRequestSyncService {
     }
 
     public ServiceRequestDTO buildDtoWithComments(ServiceRequest sr) {
+        return buildDtoWithComments(sr, false);
+    }
+
+    public ServiceRequestDTO buildDtoWithComments(ServiceRequest sr, boolean includeInternalAttachments) {
         if (sr == null) {
             return null;
         }
@@ -764,6 +782,19 @@ public class ServiceRequestSyncService {
                         .map(ServiceRequestCommentDTO::new)
                         .collect(Collectors.toList())
                 : List.of();
-        return new ServiceRequestDTO(sr, publicComments);
+        ServiceRequestDTO dto = new ServiceRequestDTO(sr, publicComments);
+        return enrichAttachments(dto, includeInternalAttachments);
+    }
+
+    public ServiceRequestDTO enrichAttachments(ServiceRequestDTO dto, boolean includeInternalAttachments) {
+        if (dto == null || dto.getId() == null) {
+            return dto;
+        }
+        var attachments = supportAttachmentService.listVisibleAttachments(
+                SupportEntityType.SERVICE_REQUEST, dto.getId(), includeInternalAttachments);
+        if (!attachments.isEmpty()) {
+            dto.setAttachments(attachments);
+        }
+        return dto;
     }
 }
