@@ -90,7 +90,20 @@ public class CertificationService {
         SanitaryCertification cert = certificationRepository.findByLoteId(lotId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "No existe trámite de certificación iniciado para este lote"));
 
-        // P0 GATEWAY CHECK (incluye revalidación de documentos P0 activos contra anulaciones concurrentes)
+        // Bloquear aprobación si la solicitud fue suspendida/observada (ej. por anulación de documento P0) o el lote no está EN CERTIFICACIÓN
+        if (!"SOLICITADO".equalsIgnoreCase(cert.getEstado())) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "BLOQUEO P0: El trámite de certificación se encuentra en estado '" + cert.getEstado()
+                            + "' y no puede aprobarse. Regularice las observaciones y reinicie la solicitud SANIPES.");
+        }
+        LotStatus currentStatus = LotStatus.fromString(lot.getEstado());
+        if (currentStatus != LotStatus.IN_CERTIFICATION) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "BLOQUEO P0: El lote " + lot.getCodigo() + " está en estado " + currentStatus.getEtiqueta()
+                            + " (se requiere estado EN CERTIFICACIÓN). Regularice los requisitos y reinicie el trámite SANIPES antes de aprobar.");
+        }
+
+        // P0 GATEWAY CHECK completo (QA CONFORME + Cadena de Frío vigente/conforme + Documentos P0 activos e íntegros)
         stateMachineService.validateCanBeCertified(lot);
 
         cert.setEstado("APROBADO");

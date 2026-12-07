@@ -758,4 +758,50 @@ public class DocumentAnnulmentA2IntegrationTest {
         assertEquals(1, documentService.getActiveDocumentsByLotId(lot.getId()).stream()
                 .filter(d -> "DECLARACION_JURADA".equals(d.getType())).count());
     }
+
+    @Test
+    @DisplayName("A4-CERT-01: Anulación de documento obligatorio en IN_CERTIFICATION suspende solicitud SOLICITADO a OBSERVADO e impide aprobarla")
+    void a4Cert01_annulmentDuringInCertificationSuspendsPendingCertAndBlocksApproval() throws Exception {
+        Lot lot = createSyntheticLot(LotStatus.UNDER_QA_INSPECTION.name());
+        attachQaAndNormalCold(lot);
+        LotDocumentDTO dj = uploadSyntheticPdf(lot.getId(), "dj_a4_cert.pdf", "DECLARACION_JURADA", "DJ A4 CERT");
+        uploadSyntheticPdf(lot.getId(), "tp_a4_cert.pdf", "TICKET_PESAJE", "TP A4 CERT");
+
+        // 1. Iniciar certificación -> lote IN_CERTIFICATION, certificación SOLICITADO
+        SanitaryCertification cert = certificationService.requestCertification(lot.getId(), "logistica@exportrace.pe");
+        assertEquals("SOLICITADO", cert.getEstado());
+        assertEquals("IN_CERTIFICATION", lotRepository.findById(lot.getId()).orElseThrow().getEstado());
+
+        // 2. Anular DECLARACION_JURADA -> lote retorna a OBSERVED y certificación pendiente se suspende a OBSERVADO
+        AnnulDocumentRequestDTO annulReq = new AnnulDocumentRequestDTO(
+                "Documento obligatorio anulado por error detectado durante revisión de expediente SANIPES.",
+                dj.getLockVersion());
+        documentService.annulDocument(Long.valueOf(dj.getId()), annulReq, "qa@exportrace.pe", "QA");
+
+        assertEquals("OBSERVED", lotRepository.findById(lot.getId()).orElseThrow().getEstado());
+        assertEquals("OBSERVADO", certificationService.getCertificationByLotId(lot.getId()).getEstado());
+
+        // 3. Intentar aprobar solicitud suspendida con documento faltante -> 422
+        ResponseStatusException exMissing = assertThrows(ResponseStatusException.class, () ->
+                certificationService.approveCertification(lot.getId(), "CS-2026-BLOCK-01", "logistica@exportrace.pe"));
+        assertEquals(422, exMissing.getStatusCode().value());
+
+        // 4. Cargar nueva versión válida de DECLARACION_JURADA: sigue bloqueada la aprobación directa hasta reiniciar solicitud
+        uploadSyntheticPdf(lot.getId(), "dj_a4_cert_v2.pdf", "DECLARACION_JURADA", "DJ A4 CERT V2");
+        ResponseStatusException exStillObserved = assertThrows(ResponseStatusException.class, () ->
+                certificationService.approveCertification(lot.getId(), "CS-2026-BLOCK-02", "logistica@exportrace.pe"));
+        assertEquals(422, exStillObserved.getStatusCode().value());
+
+        // 5. Reiniciar solicitud SANIPES explícitamente -> vuelve a SOLICITADO / IN_CERTIFICATION y ahora sí aprueba
+        SanitaryCertification restarted = certificationService.requestCertification(lot.getId(), "logistica@exportrace.pe");
+        assertEquals("SOLICITADO", restarted.getEstado());
+        assertEquals("IN_CERTIFICATION", lotRepository.findById(lot.getId()).orElseThrow().getEstado());
+        SanitaryCertification approved = certificationService.approveCertification(lot.getId(), "CS-2026-OK-A4", "logistica@exportrace.pe");
+        assertEquals("APROBADO", approved.getEstado());
+
+        // 6. Verificar que endpoint alternativo /api/documents/download/{fileName} bloquea archivos no registrados (404)
+        mockMvc.perform(get("/api/documents/download/no_registrado_en_bd.pdf")
+                        .header("Authorization", "Bearer " + qaToken))
+                .andExpect(status().isNotFound());
+    }
 }

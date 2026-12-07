@@ -495,6 +495,13 @@ public class DocumentService {
             LotStatus lotStatus = LotStatus.fromString(lot.getEstado());
             if (!hasAnotherActiveOfSameType
                     && (lotStatus == LotStatus.READY_FOR_CERTIFICATION || lotStatus == LotStatus.IN_CERTIFICATION)) {
+                // Suspender solicitud de certificación pendiente si existía en estado SOLICITADO (A4 / OBS-RC4-01)
+                sanitaryCertificationRepository.findByLoteId(lot.getId()).ifPresent(cert -> {
+                    if ("SOLICITADO".equalsIgnoreCase(cert.getEstado())) {
+                        cert.setEstado("OBSERVADO");
+                        sanitaryCertificationRepository.save(cert);
+                    }
+                });
                 lotStateMachineService.transition(
                         lot,
                         LotStatus.OBSERVED,
@@ -817,10 +824,15 @@ public class DocumentService {
                     "Descarga operativa denegada: el documento '" + matched.getNombre() + "' fue ANULADO lógicamente.");
         }
 
-        if (matched != null && matched.getFilePath() != null && !matched.getFilePath().trim().isEmpty()) {
+        if (matched == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,
+                    "Documento no encontrado en el registro oficial del expediente.");
+        }
+        if (matched.getFilePath() != null && !matched.getFilePath().trim().isEmpty()) {
             return fileStorageService.loadFileAsResource(matched.getFilePath());
         }
-        return fileStorageService.loadFileAsResource(cleanName, "documents");
+        throw new ResponseStatusException(HttpStatus.NOT_FOUND,
+                "El documento registrado no dispone de archivo binario asociado.");
     }
 
     private void validateLotStateForDocumentMutation(Lot lot, String actionLabel) {

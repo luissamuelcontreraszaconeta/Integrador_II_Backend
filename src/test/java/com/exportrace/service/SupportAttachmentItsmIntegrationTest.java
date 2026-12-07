@@ -621,6 +621,102 @@ public class SupportAttachmentItsmIntegrationTest {
         mockJiraServer.verify();
     }
 
+    @Test
+    @DisplayName("A4-ITSM-QUOTAS: Límite de 5 archivos, límite acumulado de 25 MB, 6 servicios del catálogo y recuperación FOUND_SINGLE con evidencia")
+    void a4ItsmQuotasSixServicesAndFoundSingleRecovery() throws Exception {
+        jiraProperties.setEnabled(false);
+
+        // 1. Validar rechazo al exceder 5 archivos por ticket (6 archivos distintos -> 400)
+        List<org.springframework.web.multipart.MultipartFile> sixFiles = new java.util.ArrayList<>();
+        for (int i = 1; i <= 6; i++) {
+            byte[] pdf = ("%PDF-1.4\n%Unique File #" + i + "\n%%EOF\n").getBytes(StandardCharsets.UTF_8);
+            sixFiles.add(new MockMultipartFile("files", "doc-" + i + ".pdf", "application/pdf", pdf));
+        }
+        org.springframework.web.server.ResponseStatusException exMaxCount = assertThrows(
+                org.springframework.web.server.ResponseStatusException.class,
+                () -> incidentService.createIncident(
+                        sampleIncidentRequest("Incidencia excede 5 archivos"),
+                        sixFiles, null, userOwner.getEmail(), null));
+        assertEquals(400, exMaxCount.getStatusCode().value());
+
+        // 2. Validar rechazo al exceder 25 MB acumulados (2 PDFs de 13 MB cada uno = 26 MB -> 413)
+        byte[] pdf13MbA = new byte[13 * 1024 * 1024];
+        System.arraycopy(VALID_PDF_BYTES, 0, pdf13MbA, 0, VALID_PDF_BYTES.length);
+        pdf13MbA[pdf13MbA.length - 1] = 1;
+        byte[] pdf13MbB = new byte[13 * 1024 * 1024];
+        System.arraycopy(VALID_PDF_BYTES, 0, pdf13MbB, 0, VALID_PDF_BYTES.length);
+        pdf13MbB[pdf13MbB.length - 1] = 2;
+        org.springframework.web.server.ResponseStatusException exMaxBytes = assertThrows(
+                org.springframework.web.server.ResponseStatusException.class,
+                () -> incidentService.createIncident(
+                        sampleIncidentRequest("Incidencia excede 25 MB acumulados"),
+                        List.of(
+                                new MockMultipartFile("files", "a13.pdf", "application/pdf", pdf13MbA),
+                                new MockMultipartFile("files", "b13.pdf", "application/pdf", pdf13MbB)
+                        ),
+                        null, userOwner.getEmail(), null));
+        assertEquals(413, exMaxBytes.getStatusCode().value());
+
+        // 3. Validar que los 6 servicios del catálogo (SR-INF-01..04 y SR-ACC-01..02) aceptan evidencias
+        List<CreateServiceRequestDTO> allSix = List.of(
+                buildCatalogSr("SR-INF-01"),
+                buildCatalogSr("SR-INF-02"),
+                buildCatalogSr("SR-INF-03"),
+                buildCatalogSr("SR-INF-04"),
+                buildCatalogSr("SR-ACC-01"),
+                buildCatalogSr("SR-ACC-02")
+        );
+        for (CreateServiceRequestDTO srReq : allSix) {
+            MockMultipartFile f = new MockMultipartFile("files", srReq.getServiceCode().toLowerCase() + ".pdf", "application/pdf", VALID_PDF_BYTES);
+            ServiceRequestDTO dto = serviceRequestService.createServiceRequest(srReq, List.of(f), null, userOwner.getEmail(), null);
+            assertEquals(1, dto.getAttachments().size(), "El servicio " + srReq.getServiceCode() + " debe persistir evidencia");
+        }
+
+        // 4. Validar recuperación FOUND_SINGLE sincroniza evidencias pendientes sin duplicar el ticket
+        jiraProperties.setEnabled(true);
+        mockJiraServer.reset();
+        mockJiraServer.expect(requestTo(containsString("/rest/api/3/search/jql")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("{\"issues\":[{\"key\":\"EXT-599\",\"id\":\"59901\"}]}", MediaType.APPLICATION_JSON));
+        stubJsmTwoStepAttachmentSuccess("EXT-599", "tmp-599", "jira-att-599", true);
+
+        MockMultipartFile recoveredPng = new MockMultipartFile("files", "found-single.png", "image/png", VALID_PNG_BYTES);
+        IncidentDTO recovered = incidentService.createIncident(
+                sampleIncidentRequest("Incidencia FOUND_SINGLE con evidencia"),
+                List.of(recoveredPng), null, userOwner.getEmail(), null);
+
+        assertEquals("EXT-599", recovered.getJiraIssueKey());
+        assertEquals("SYNCED", recovered.getSyncStatus());
+        assertEquals("SYNCED", recovered.getAttachments().get(0).getSyncStatus());
+        assertEquals("jira-att-599", recovered.getAttachments().get(0).getJiraAttachmentId());
+        mockJiraServer.verify();
+    }
+
+    private CreateServiceRequestDTO buildCatalogSr(String code) {
+        CreateServiceRequestDTO req = new CreateServiceRequestDTO();
+        req.setServiceCode(code);
+        req.setSummary("Prueba catálogo " + code + " con evidencia");
+        req.setLotCode("EXP-2026-001");
+        req.setRequestedInformation("Detalle completo del lote");
+        req.setDocumentQueryType("Consulta completa");
+        req.setObservedField("Peso neto");
+        req.setProblemDescription("Diferencia menor en reporte");
+        req.setFieldToCorrect("Proveedor");
+        req.setCurrentValue("Proveedor A");
+        req.setProposedValue("Proveedor B");
+        req.setJustification("Actualización documentada en guía");
+        req.setWorkerName("Colaborador Sintetico");
+        req.setAffectedUser("usuario.sintetico");
+        req.setInstitutionalEmail("colab@exportrace.pe");
+        req.setArea("Producción");
+        req.setRequiredRole("PRODUCCION");
+        req.setAccessRequestType("Cambio de permisos");
+        req.setCurrentRoleField("PRODUCCION");
+        req.setRequiredPermissions("QA");
+        req.setReason("Rotación temporal de planta");
+        return req;
+    }
+
     private static String sha256(byte[] data) throws Exception {
         MessageDigest md = MessageDigest.getInstance("SHA-256");
         byte[] digest = md.digest(data);

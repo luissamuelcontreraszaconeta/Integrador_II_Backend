@@ -220,12 +220,16 @@ public class LotStateMachineService {
 
     public void validateCanBeCertified(Lot lot) {
         LotStatus current = LotStatus.fromString(lot.getEstado());
-        if (current != LotStatus.IN_CERTIFICATION && current != LotStatus.CERTIFIED) {
-            validateCanStartCertification(lot);
-        } else {
-            // Revalidación P0 estricta ante anulaciones documentales concurrentes antes de aprobar certificación
-            documentService.validateRequiredCertificationDocuments(lot);
+        if (current == LotStatus.CERTIFIED) {
+            return;
         }
+        if (current != LotStatus.IN_CERTIFICATION) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "BLOQUEO P0: El lote " + lot.getCodigo() + " debe encontrarse en estado EN CERTIFICACIÓN para ser aprobado. Estado actual: "
+                            + current.getEtiqueta());
+        }
+        // Revalidación P0 íntegra (QA CONFORME + Cadena de Frío vigente/conforme + Documentos P0 activos e íntegros)
+        validateCanBeReadyForCertification(lot);
     }
 
     public void validateCanBeReadyForDispatch(Lot lot) {
