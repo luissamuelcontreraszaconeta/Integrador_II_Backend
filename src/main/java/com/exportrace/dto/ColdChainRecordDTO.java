@@ -11,6 +11,11 @@ public class ColdChainRecordDTO {
     private String responsible;
     private String status;
     private String observations;
+    private boolean rectifiedAsDataEntryError;
+    private Double rectifiedTemperature;
+    private String rectificationReason;
+    private String rectifiedBy;
+    private String rectifiedAt;
 
     public ColdChainRecordDTO() {}
 
@@ -24,6 +29,11 @@ public class ColdChainRecordDTO {
             this.responsible = ccr.getResponsableNombre();
             this.status = ccr.getEstadoMedicion();
             this.observations = ccr.getObservaciones();
+            this.rectifiedAsDataEntryError = Boolean.TRUE.equals(ccr.getRectifiedAsDataEntryError());
+            this.rectifiedTemperature = ccr.getRectifiedTemperature();
+            this.rectificationReason = ccr.getRectificationReason();
+            this.rectifiedBy = ccr.getRectifiedBy();
+            this.rectifiedAt = ccr.getRectifiedAt() != null ? ccr.getRectifiedAt().toString() : null;
         }
     }
 
@@ -51,4 +61,19 @@ public class ColdChainRecordDTO {
 
     public String getObservations() { return observations; }
     public void setObservations(String observations) { this.observations = observations; }
+
+    public boolean isRectifiedAsDataEntryError() { return rectifiedAsDataEntryError; }
+    public void setRectifiedAsDataEntryError(boolean rectifiedAsDataEntryError) { this.rectifiedAsDataEntryError = rectifiedAsDataEntryError; }
+
+    public Double getRectifiedTemperature() { return rectifiedTemperature; }
+    public void setRectifiedTemperature(Double rectifiedTemperature) { this.rectifiedTemperature = rectifiedTemperature; }
+
+    public String getRectificationReason() { return rectificationReason; }
+    public void setRectificationReason(String rectificationReason) { this.rectificationReason = rectificationReason; }
+
+    public String getRectifiedBy() { return rectifiedBy; }
+    public void setRectifiedBy(String rectifiedBy) { this.rectifiedBy = rectifiedBy; }
+
+    public String getRectifiedAt() { return rectifiedAt; }
+    public void setRectifiedAt(String rectifiedAt) { this.rectifiedAt = rectifiedAt; }
 }

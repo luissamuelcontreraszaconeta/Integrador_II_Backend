@@ -158,15 +158,15 @@ public class SecurityRbacIntegrationTest {
                 testLot.getId(),
                 new MockMultipartFile("file", "expediente_dj.pdf", "application/pdf", djBytes),
                 "DECLARACION_JURADA",
-                "Doc QA",
-                null
+                "produccion@exportrace.pe",
+                "PRODUCCION"
         );
         documentService.uploadDocumentFile(
                 testLot.getId(),
                 new MockMultipartFile("file", "ticket_pesaje.pdf", "application/pdf", tpBytes),
                 "TICKET_PESAJE",
-                "Doc QA",
-                null
+                "produccion@exportrace.pe",
+                "PRODUCCION"
         );
     }
 

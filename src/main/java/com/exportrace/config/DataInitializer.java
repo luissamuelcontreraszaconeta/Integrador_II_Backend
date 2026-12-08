@@ -54,6 +54,9 @@ public class DataInitializer implements CommandLineRunner {
     private UserModuleAccessRepository userModuleAccessRepository;
 
     @Autowired
+    private UserPermissionRepository userPermissionRepository;
+
+    @Autowired
     private LotHistoryRepository lotHistoryRepository;
 
     @Autowired
@@ -120,6 +123,7 @@ public class DataInitializer implements CommandLineRunner {
         allPerms.add(getOrCreatePermission("LOTS_VIEW", "Ver Lotes", "Permite visualizar el catálogo y detalle de lotes", modLots));
         allPerms.add(getOrCreatePermission("LOTS_CREATE", "Crear Lotes", "Permite registrar nuevos lotes de materia prima", modLots));
         allPerms.add(getOrCreatePermission("LOTS_UPDATE", "Editar Lotes", "Permite actualizar información de lotes", modLots));
+        allPerms.add(getOrCreatePermission("DOCUMENT_ANNUL", "Anular Documentos", "Permite anular lógicamente documentos cargados por equivocación con motivo obligatorio y auditoría", modLots));
 
         // QA & Calidad
         allPerms.add(getOrCreatePermission("QUALITY_VIEW", "Ver Calidad", "Permite consultar dictámenes de calidad e inspecciones", modQuality));
@@ -128,6 +132,7 @@ public class DataInitializer implements CommandLineRunner {
         // Frío
         allPerms.add(getOrCreatePermission("COLD_CHAIN_VIEW", "Ver Cadena de Frío", "Permite consultar registros de temperatura", modCold));
         allPerms.add(getOrCreatePermission("COLD_CHAIN_MANAGE", "Gestionar Cadena de Frío", "Permite registrar y validar temperaturas de congelamiento", modCold));
+        allPerms.add(getOrCreatePermission("COLD_CHAIN_QA_EVALUATE", "Evaluar Conformidad Térmica QA", "Permite emitir dictamen sanitario QA (FAVORABLE/DESFAVORABLE) sobre incidencias térmicas subsanadas", modCold));
 
         // Logística & Certificación & Despacho
         allPerms.add(getOrCreatePermission("LOGISTICS_VIEW", "Ver Logística", "Permite consultar estado logístico y DUA", modLogistics));
@@ -149,9 +154,10 @@ public class DataInitializer implements CommandLineRunner {
         Role logRole = getOrCreateRole("LOGISTICA", "Gestión de cert. SANIPES y despachos");
         Role gerRole = getOrCreateRole("GERENCIA", "Auditoría, trazabilidad y supervisión general");
 
-        // Set default permissions per role
+        // Set default permissions per role (RC.4 separación de funciones: DOCUMENT_ANNUL por rol solo en SUPERADMIN y ADMINISTRADOR;
+        // QA base NO recibe DOCUMENT_ANNUL ni COLD_CHAIN_QA_EVALUATE por defecto — se delegan individualmente en user_permissions al Responsable QA)
         setRolePermissions(superAdminRole, allPerms); // SuperAdmin gets everything
-        setRolePermissions(adminRole, findPermissions(allPerms, "USERS_VIEW", "USERS_CREATE", "USERS_UPDATE", "USERS_DISABLE", "USERS_RESET_PASSWORD", "ROLES_VIEW", "ROLES_MANAGE", "LOTS_VIEW", "QUALITY_VIEW", "COLD_CHAIN_VIEW", "LOGISTICS_VIEW", "CERTIFICATION_VIEW", "DISPATCH_VIEW", "EXECUTIVE_DASHBOARD_VIEW", "ADMIN_DASHBOARD_VIEW", "AUDIT_VIEW"));
+        setRolePermissions(adminRole, findPermissions(allPerms, "USERS_VIEW", "USERS_CREATE", "USERS_UPDATE", "USERS_DISABLE", "USERS_RESET_PASSWORD", "ROLES_VIEW", "ROLES_MANAGE", "LOTS_VIEW", "DOCUMENT_ANNUL", "QUALITY_VIEW", "COLD_CHAIN_VIEW", "LOGISTICS_VIEW", "CERTIFICATION_VIEW", "DISPATCH_VIEW", "EXECUTIVE_DASHBOARD_VIEW", "ADMIN_DASHBOARD_VIEW", "AUDIT_VIEW"));
         setRolePermissions(prodRole, findPermissions(allPerms, "LOTS_VIEW", "LOTS_CREATE", "LOTS_UPDATE", "QUALITY_VIEW"));
         setRolePermissions(qaRole, findPermissions(allPerms, "LOTS_VIEW", "QUALITY_VIEW", "QUALITY_MANAGE", "COLD_CHAIN_VIEW", "COLD_CHAIN_MANAGE", "CERTIFICATION_VIEW"));
         setRolePermissions(logRole, findPermissions(allPerms, "LOTS_VIEW", "COLD_CHAIN_VIEW", "LOGISTICS_VIEW", "LOGISTICS_MANAGE", "CERTIFICATION_VIEW", "CERTIFICATION_MANAGE", "DISPATCH_VIEW", "DISPATCH_MANAGE"));
@@ -169,6 +175,20 @@ public class DataInitializer implements CommandLineRunner {
         // Seed Sample UserModuleAccess (Excepción individual: Dra. María Elena Quispe tiene acceso adicional al módulo CERTIFICACION)
         if (userModuleAccessRepository.count() == 0 && qaUser != null && modCert != null) {
             userModuleAccessRepository.save(new UserModuleAccess(qaUser, modCert, "superadmin@exportrace.pe"));
+        }
+
+        // Seed Individual UserPermissions para Responsable QA titular (Dra. María Elena Quispe)
+        if (qaUser != null) {
+            for (String code : List.of("DOCUMENT_ANNUL", "COLD_CHAIN_QA_EVALUATE")) {
+                permissionRepository.findByCodigo(code).ifPresent(perm -> {
+                    if (userPermissionRepository.findByUserIdAndPermissionId(qaUser.getId(), perm.getId()).isEmpty()) {
+                        userPermissionRepository.save(new UserPermission(
+                                qaUser, perm, "superadmin@exportrace.pe",
+                                "Delegación titular de Responsable QA (RC.4 separación de funciones)"
+                        ));
+                    }
+                });
+            }
         }
 
         // 5. Seed Products

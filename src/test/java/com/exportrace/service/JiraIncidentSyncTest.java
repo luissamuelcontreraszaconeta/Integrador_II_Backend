@@ -77,6 +77,9 @@ public class JiraIncidentSyncTest {
     private JiraIncidentService jiraIncidentService;
 
     @Autowired
+    private JiraAttachmentClient jiraAttachmentClient;
+
+    @Autowired
     private IncidentSyncService incidentSyncService;
 
     @Autowired
@@ -119,7 +122,9 @@ public class JiraIncidentSyncTest {
     void setUp() {
         RestClient.Builder builder = RestClient.builder();
         mockJiraServer = MockRestServiceServer.bindTo(builder).build();
-        jiraIncidentService.setRestClientForTesting(builder.build());
+        RestClient sharedClient = builder.build();
+        jiraIncidentService.setRestClientForTesting(sharedClient);
+        jiraAttachmentClient.setRestClientForTesting(sharedClient);
 
         configureValidJiraProperties(true);
 
@@ -208,6 +213,7 @@ public class JiraIncidentSyncTest {
         jiraProperties.setCorrelationFieldId("");
         jiraProperties.setExportraceCodeFieldId("");
         jiraIncidentService.setRestClientForTesting(null);
+        jiraAttachmentClient.setRestClientForTesting(null);
     }
 
     private void configureValidJiraProperties(boolean enabled) {
@@ -813,10 +819,13 @@ public class JiraIncidentSyncTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .body("{\"issueId\":\"10901\",\"issueKey\":\"EXT-901\"}"));
 
-        // 4. Upload attachment / captura a Jira
-        mockJiraServer.expect(requestTo(TEST_JIRA_BASE_URL + "/rest/api/3/issue/EXT-901/attachments"))
+        // 4. Upload attachment / captura a Jira vía flujo oficial JSM de 2 pasos (OBS-RC4-03)
+        mockJiraServer.expect(requestTo(TEST_JIRA_BASE_URL + "/rest/servicedeskapi/servicedesk/2/attachTemporaryFile"))
                 .andExpect(method(HttpMethod.POST))
-                .andRespond(withSuccess("[{\"id\":\"501\"}]", MediaType.APPLICATION_JSON));
+                .andRespond(withSuccess("{\"temporaryAttachments\":[{\"temporaryAttachmentId\":\"tmp-901\"}]}", MediaType.APPLICATION_JSON));
+        mockJiraServer.expect(requestTo(TEST_JIRA_BASE_URL + "/rest/servicedeskapi/request/EXT-901/attachment"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"attachments\":[{\"id\":\"501\",\"filename\":\"captura-vista-qa.png\",\"size\":8}]}", MediaType.APPLICATION_JSON));
 
         CreateIncidentRequest ctxReq = new CreateIncidentRequest();
         ctxReq.setCategory(IncidentCategory.QUALITY);

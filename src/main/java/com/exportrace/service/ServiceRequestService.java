@@ -3,10 +3,13 @@ package com.exportrace.service;
 import com.exportrace.config.JiraProperties;
 import com.exportrace.dto.CreateServiceRequestDTO;
 import com.exportrace.dto.ServiceRequestDTO;
+import com.exportrace.dto.SupportAttachmentDTO;
 import com.exportrace.entity.ServiceRequest;
 import com.exportrace.entity.User;
+import com.exportrace.entity.enums.AttachmentVisibility;
 import com.exportrace.entity.enums.JiraSyncStatus;
 import com.exportrace.entity.enums.ServiceRequestStatus;
+import com.exportrace.entity.enums.SupportEntityType;
 import com.exportrace.repository.ServiceRequestRepository;
 import com.exportrace.repository.UserRepository;
 import jakarta.servlet.http.HttpServletRequest;
@@ -61,7 +64,7 @@ public class ServiceRequestService {
     public static final String SR_INF_01_SLA_TARGET = "4 horas hábiles";
 
     private static final Set<String> ATTACHMENT_ALLOWED_SERVICES = Set.of(
-            SR_INF_03_CODE, SR_INF_04_CODE, SR_ACC_01_CODE, SR_ACC_02_CODE
+            SR_INF_01_CODE, SR_INF_02_CODE, SR_INF_03_CODE, SR_INF_04_CODE, SR_ACC_01_CODE, SR_ACC_02_CODE
     );
 
     public record CatalogMetadata(
@@ -153,11 +156,14 @@ public class ServiceRequestService {
     @Autowired
     private FileStorageService fileStorageService;
 
+    @Autowired
+    private SupportAttachmentService supportAttachmentService;
+
     public ServiceRequestDTO createServiceRequest(
             CreateServiceRequestDTO req,
             String userEmail,
             HttpServletRequest httpRequest) {
-        return createServiceRequest(req, null, userEmail, httpRequest);
+        return createServiceRequest(req, (List<MultipartFile>) null, null, userEmail, httpRequest);
     }
 
     public ServiceRequestDTO createServiceRequest(
@@ -165,9 +171,27 @@ public class ServiceRequestService {
             MultipartFile attachmentFile,
             String userEmail,
             HttpServletRequest httpRequest) {
+        List<MultipartFile> files = attachmentFile != null && !attachmentFile.isEmpty()
+                ? List.of(attachmentFile)
+                : List.of();
+        return createServiceRequest(req, files, null, userEmail, httpRequest);
+    }
 
-        FileStorageService.StoredFile storedAttachment = null;
-        if (attachmentFile != null && !attachmentFile.isEmpty()) {
+    public ServiceRequestDTO createServiceRequest(
+            CreateServiceRequestDTO req,
+            List<MultipartFile> attachmentFiles,
+            String rawVisibility,
+            String userEmail,
+            HttpServletRequest httpRequest) {
+
+        User preAuthUser = getActiveAuthenticatedUser(userEmail);
+        String preAuthRole = preAuthUser.getRole() != null && preAuthUser.getRole().getNombre() != null
+                ? preAuthUser.getRole().getNombre()
+                : "USUARIO";
+        AttachmentVisibility visibility = supportAttachmentService.parseAndAuthorizeVisibility(rawVisibility, preAuthRole);
+
+        List<SupportAttachmentService.PreparedAttachment> preparedAttachments = List.of();
+        if (attachmentFiles != null && attachmentFiles.stream().anyMatch(f -> f != null && !f.isEmpty())) {
             String normalizedCode = req != null && req.getServiceCode() != null
                     ? req.getServiceCode().trim().toUpperCase()
                     : "";
@@ -175,16 +199,20 @@ public class ServiceRequestService {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                         "El servicio " + normalizedCode + " no admite archivos adjuntos.");
             }
-            storedAttachment = storeServiceRequestAttachment(attachmentFile);
+            preparedAttachments = supportAttachmentService.validateAndStoreFiles(
+                    SupportEntityType.SERVICE_REQUEST, null, attachmentFiles, visibility);
         }
 
-        final FileStorageService.StoredFile finalStoredAttachment = storedAttachment;
+        final List<SupportAttachmentService.PreparedAttachment> finalPrepared = preparedAttachments;
+        final FileStorageService.StoredFile finalStoredAttachment = !preparedAttachments.isEmpty()
+                ? preparedAttachments.get(0).storedFile()
+                : null;
         LocalCreationContext localContext = null;
         int maxRetries = 5;
         for (int attempt = 1; attempt <= maxRetries; attempt++) {
             try {
                 localContext = transactionTemplate.execute(status ->
-                        saveLocalServiceRequestInTransaction(req, finalStoredAttachment, userEmail, httpRequest));
+                        saveLocalServiceRequestInTransaction(req, finalStoredAttachment, finalPrepared, userEmail, httpRequest));
                 break;
             } catch (DataIntegrityViolationException dive) {
                 log.warn("[ServiceRequestService] Collision detected on service request code generation (attempt {}/{}). Retrying in fresh transaction...",
@@ -201,30 +229,34 @@ public class ServiceRequestService {
                     "No fue posible completar el registro local de la solicitud de servicio.");
         }
 
+        boolean includeInternal = SupportAttachmentService.isAdminRole(localContext.requesterRole);
         if (!jiraProperties.isEnabled()) {
-            return localContext.dto;
+            return serviceRequestSyncService.enrichAttachments(localContext.dto, includeInternal);
         }
 
         try {
-            return serviceRequestSyncService.syncServiceRequest(
+            ServiceRequestDTO synced = serviceRequestSyncService.syncServiceRequest(
                     localContext.dto.getId(),
                     localContext.requesterId,
                     localContext.requesterFullName,
                     localContext.requesterRole,
                     httpRequest
             );
+            return serviceRequestSyncService.enrichAttachments(synced, includeInternal);
         } catch (Exception ex) {
             log.warn("[ServiceRequestService] La solicitud local {} fue preservada tras una excepción durante la sincronización con Jira.",
                     localContext.dto.getCode());
-            return serviceRequestRepository.findById(localContext.dto.getId())
-                    .map(serviceRequestSyncService::buildDtoWithComments)
+            ServiceRequestDTO fallback = serviceRequestRepository.findById(localContext.dto.getId())
+                    .map(sr -> serviceRequestSyncService.buildDtoWithComments(sr, includeInternal))
                     .orElse(localContext.dto);
+            return serviceRequestSyncService.enrichAttachments(fallback, includeInternal);
         }
     }
 
     private LocalCreationContext saveLocalServiceRequestInTransaction(
             CreateServiceRequestDTO req,
             FileStorageService.StoredFile storedAttachment,
+            List<SupportAttachmentService.PreparedAttachment> preparedAttachments,
             String userEmail,
             HttpServletRequest httpRequest) {
 
@@ -328,6 +360,20 @@ public class ServiceRequestService {
         sr.setSyncAttempts(0);
 
         ServiceRequest saved = serviceRequestRepository.saveAndFlush(sr);
+
+        if (preparedAttachments != null && !preparedAttachments.isEmpty()) {
+            supportAttachmentService.registerStoredAttachmentsInTx(
+                    SupportEntityType.SERVICE_REQUEST,
+                    saved.getId(),
+                    saved.getCode(),
+                    saved.getJiraIssueKey(),
+                    preparedAttachments,
+                    requester,
+                    fullName,
+                    roleName,
+                    httpRequest
+            );
+        }
 
         String auditMetadata = String.format(
                 "code=%s, serviceCode=%s, lotCode=%s, status=%s, syncStatus=%s, slaTarget=%s, requiresApproval=%s",
@@ -446,6 +492,18 @@ public class ServiceRequestService {
             MultipartFile file,
             String userEmail,
             HttpServletRequest httpRequest) {
+        if (file == null || file.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Debe proporcionar un archivo válido.");
+        }
+        return uploadAttachments(id, List.of(file), null, userEmail, httpRequest);
+    }
+
+    public ServiceRequestDTO uploadAttachments(
+            Long id,
+            List<MultipartFile> files,
+            String rawVisibility,
+            String userEmail,
+            HttpServletRequest httpRequest) {
 
         User currentUser = getActiveAuthenticatedUser(userEmail);
         ServiceRequest sr = serviceRequestRepository.findById(id)
@@ -455,12 +513,16 @@ public class ServiceRequestService {
         String roleName = currentUser.getRole() != null && currentUser.getRole().getNombre() != null
                 ? currentUser.getRole().getNombre()
                 : "USUARIO";
-        boolean isAdminOrSuperAdmin = "ADMINISTRADOR".equalsIgnoreCase(roleName) || "SUPERADMIN".equalsIgnoreCase(roleName);
+        String fullName = resolveUserDisplayName(currentUser);
+        boolean isAdminOrSuperAdmin = SupportAttachmentService.isAdminRole(roleName);
         boolean isOwner = sr.getRequester() != null
                 && sr.getRequester().getId() != null
                 && sr.getRequester().getId().equals(currentUser.getId());
 
         if (!isOwner && !isAdminOrSuperAdmin) {
+            supportAttachmentService.auditAccessDenied(
+                    currentUser, fullName, roleName, sr.getId(), sr.getCode(),
+                    "Acceso denegado al adjuntar evidencias en solicitud ajena", httpRequest);
             throw new AccessDeniedException("Acceso denegado: No tiene autorización para adjuntar archivos a esta solicitud.");
         }
 
@@ -469,56 +531,95 @@ public class ServiceRequestService {
                     "El servicio " + sr.getServiceCode() + " no admite archivos adjuntos.");
         }
 
-        if (file == null || file.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Debe proporcionar un archivo válido.");
+        if (files == null || files.stream().noneMatch(f -> f != null && !f.isEmpty())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Debe proporcionar al menos un archivo válido.");
         }
 
-        FileStorageService.StoredFile stored = storeServiceRequestAttachment(file);
+        AttachmentVisibility visibility = supportAttachmentService.parseAndAuthorizeVisibility(rawVisibility, roleName);
+        List<SupportAttachmentService.PreparedAttachment> prepared =
+                supportAttachmentService.validateAndStoreFiles(SupportEntityType.SERVICE_REQUEST, id, files, visibility);
 
         ServiceRequest updated = transactionTemplate.execute(status -> {
             ServiceRequest entity = serviceRequestRepository.findById(id).orElseThrow();
-            entity.setAttachmentOriginalName(stored.originalFileName());
-            entity.setAttachmentStoredPath(stored.relativeStoragePath());
-            entity.setAttachmentMimeType(stored.mimeType());
-            entity.setAttachmentSize(stored.fileSize());
-            entity.setAttachmentSha256(stored.sha256());
-            entity.setJiraAttachmentSynced(false);
-            entity.setUpdatedAt(LocalDateTime.now());
-            return serviceRequestRepository.saveAndFlush(entity);
+            if (!prepared.isEmpty()) {
+                supportAttachmentService.registerStoredAttachmentsInTx(
+                        SupportEntityType.SERVICE_REQUEST,
+                        entity.getId(),
+                        entity.getCode(),
+                        entity.getJiraIssueKey(),
+                        prepared,
+                        currentUser,
+                        fullName,
+                        roleName,
+                        httpRequest
+                );
+                FileStorageService.StoredFile first = prepared.get(0).storedFile();
+                if (entity.getAttachmentStoredPath() == null || entity.getAttachmentStoredPath().isBlank()) {
+                    entity.setAttachmentOriginalName(first.originalFileName());
+                    entity.setAttachmentStoredPath(first.relativeStoragePath());
+                    entity.setAttachmentMimeType(first.mimeType());
+                    entity.setAttachmentSize(first.fileSize());
+                    entity.setAttachmentSha256(first.sha256());
+                }
+                entity.setJiraAttachmentSynced(false);
+                entity.setUpdatedAt(LocalDateTime.now());
+                return serviceRequestRepository.saveAndFlush(entity);
+            }
+            return entity;
         });
 
         if (jiraProperties.isEnabled() && updated != null && updated.getJiraIssueKey() != null && !updated.getJiraIssueKey().isBlank()) {
-            try {
-                Resource attachmentResource = fileStorageService.loadFileAsResource(updated.getAttachmentStoredPath());
-                boolean uploaded = jiraServiceRequestService.uploadAttachmentToJiraIssue(
-                        updated.getJiraIssueKey(),
-                        attachmentResource,
-                        updated.getAttachmentOriginalName()
-                );
-                if (uploaded) {
-                    transactionTemplate.executeWithoutResult(status -> {
-                        ServiceRequest entity = serviceRequestRepository.findById(id).orElse(null);
-                        if (entity != null) {
-                            entity.setJiraAttachmentSynced(true);
-                            serviceRequestRepository.saveAndFlush(entity);
-                        }
-                    });
-                }
-            } catch (Exception ex) {
-                log.warn("[ServiceRequestService] Adjunto local guardado para {}, pendiente de envío a Jira ({}).",
-                        updated.getCode(), ex.getMessage());
-            }
+            supportAttachmentService.syncPendingAttachmentsForEntity(
+                    SupportEntityType.SERVICE_REQUEST,
+                    updated.getId(),
+                    updated.getCode(),
+                    updated.getJiraIssueKey(),
+                    currentUser.getId(),
+                    fullName,
+                    roleName,
+                    httpRequest
+            );
         }
 
         ServiceRequest refreshed = serviceRequestRepository.findById(id).orElse(updated);
-        return serviceRequestSyncService.buildDtoWithComments(refreshed);
+        return serviceRequestSyncService.buildDtoWithComments(refreshed, isAdminOrSuperAdmin);
+    }
+
+    @Transactional(noRollbackFor = AccessDeniedException.class)
+    public List<SupportAttachmentDTO> listAttachments(Long id, String userEmail, HttpServletRequest httpRequest) {
+        ServiceRequestDTO dto = getServiceRequestById(id, userEmail, httpRequest);
+        return dto.getAttachments();
     }
 
     public record AttachmentDownload(Resource resource, String originalName, String mimeType) {}
 
-    @Transactional(readOnly = true)
+    @Transactional(noRollbackFor = AccessDeniedException.class)
+    public AttachmentDownload downloadAttachmentById(Long id, Long attachmentId, String userEmail, HttpServletRequest httpRequest) {
+        User currentUser = getActiveAuthenticatedUser(userEmail);
+        ServiceRequestDTO dto = getServiceRequestById(id, userEmail, httpRequest);
+        String roleName = currentUser.getRole() != null && currentUser.getRole().getNombre() != null
+                ? currentUser.getRole().getNombre()
+                : "USUARIO";
+        SupportAttachmentService.DownloadedSupportAttachment downloaded =
+                supportAttachmentService.downloadAttachmentById(
+                        SupportEntityType.SERVICE_REQUEST,
+                        dto.getId(),
+                        attachmentId,
+                        dto.getCode(),
+                        currentUser,
+                        resolveUserDisplayName(currentUser),
+                        roleName,
+                        httpRequest
+                );
+        return new AttachmentDownload(downloaded.resource(), downloaded.originalName(), downloaded.mimeType());
+    }
+
+    @Transactional(noRollbackFor = AccessDeniedException.class)
     public AttachmentDownload downloadAttachment(Long id, String userEmail, HttpServletRequest httpRequest) {
         ServiceRequestDTO dto = getServiceRequestById(id, userEmail, httpRequest);
+        if (dto.getAttachments() != null && !dto.getAttachments().isEmpty()) {
+            return downloadAttachmentById(id, dto.getAttachments().get(0).getId(), userEmail, httpRequest);
+        }
         ServiceRequest sr = serviceRequestRepository.findById(dto.getId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Solicitud no encontrada."));
 
@@ -530,6 +631,14 @@ public class ServiceRequestService {
         String mimeType = sr.getAttachmentMimeType() != null ? sr.getAttachmentMimeType() : "application/octet-stream";
         String originalName = sr.getAttachmentOriginalName() != null ? sr.getAttachmentOriginalName() : "adjunto";
         return new AttachmentDownload(resource, originalName, mimeType);
+    }
+
+    private String resolveUserDisplayName(User user) {
+        String fullName = user.getNombre() != null ? user.getNombre().trim() : "";
+        if (user.getApellido() != null && !user.getApellido().isBlank()) {
+            fullName = (fullName + " " + user.getApellido().trim()).trim();
+        }
+        return fullName.isEmpty() ? user.getEmail() : fullName;
     }
 
     private FileStorageService.StoredFile storeServiceRequestAttachment(MultipartFile file) {
@@ -558,9 +667,13 @@ public class ServiceRequestService {
     @Transactional(readOnly = true)
     public List<ServiceRequestDTO> getMyServiceRequests(String userEmail) {
         User user = getActiveAuthenticatedUser(userEmail);
+        String roleName = user.getRole() != null && user.getRole().getNombre() != null
+                ? user.getRole().getNombre()
+                : "USUARIO";
+        boolean includeInternal = SupportAttachmentService.isAdminRole(roleName);
         return serviceRequestRepository.findByRequesterIdOrderByCreatedAtDesc(user.getId())
                 .stream()
-                .map(serviceRequestSyncService::buildDtoWithComments)
+                .map(sr -> serviceRequestSyncService.buildDtoWithComments(sr, includeInternal))
                 .collect(Collectors.toList());
     }
 
@@ -600,7 +713,7 @@ public class ServiceRequestService {
                     "Acceso denegado: No tiene autorización para consultar solicitudes registradas por otro usuario.");
         }
 
-        return serviceRequestSyncService.buildDtoWithComments(sr);
+        return serviceRequestSyncService.buildDtoWithComments(sr, isAdminOrSuperAdmin);
     }
 
     @Transactional(readOnly = true)
@@ -616,7 +729,7 @@ public class ServiceRequestService {
 
         return serviceRequestRepository.findAllByOrderByCreatedAtDesc()
                 .stream()
-                .map(serviceRequestSyncService::buildDtoWithComments)
+                .map(sr -> serviceRequestSyncService.buildDtoWithComments(sr, true))
                 .collect(Collectors.toList());
     }
 

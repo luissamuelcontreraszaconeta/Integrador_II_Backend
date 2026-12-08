@@ -33,9 +33,26 @@ public class ColdChainRecord {
     @Column(columnDefinition = "TEXT")
     private String observaciones;
 
+    // OBS-RC4-02: Rectificación auditable de error de digitación (la lectura original permanece INMUTABLE)
+    @Column(name = "rectified_as_data_entry_error")
+    private Boolean rectifiedAsDataEntryError = false;
+
+    @Column(name = "rectified_temperature")
+    private Double rectifiedTemperature;
+
+    @Column(name = "rectification_reason", columnDefinition = "TEXT")
+    private String rectificationReason;
+
+    @Column(name = "rectified_by")
+    private String rectifiedBy;
+
+    @Column(name = "rectified_at")
+    private LocalDateTime rectifiedAt;
+
     public ColdChainRecord() {
         this.fechaHora = LocalDateTime.now();
         this.estadoMedicion = "NORMAL";
+        this.rectifiedAsDataEntryError = false;
     }
 
     // Getters and Setters
@@ -62,4 +79,19 @@ public class ColdChainRecord {
 
     public String getObservaciones() { return observaciones; }
     public void setObservaciones(String observaciones) { this.observaciones = observaciones; }
+
+    public Boolean getRectifiedAsDataEntryError() { return rectifiedAsDataEntryError; }
+    public void setRectifiedAsDataEntryError(Boolean rectifiedAsDataEntryError) { this.rectifiedAsDataEntryError = rectifiedAsDataEntryError; }
+
+    public Double getRectifiedTemperature() { return rectifiedTemperature; }
+    public void setRectifiedTemperature(Double rectifiedTemperature) { this.rectifiedTemperature = rectifiedTemperature; }
+
+    public String getRectificationReason() { return rectificationReason; }
+    public void setRectificationReason(String rectificationReason) { this.rectificationReason = rectificationReason; }
+
+    public String getRectifiedBy() { return rectifiedBy; }
+    public void setRectifiedBy(String rectifiedBy) { this.rectifiedBy = rectifiedBy; }
+
+    public LocalDateTime getRectifiedAt() { return rectifiedAt; }
+    public void setRectifiedAt(LocalDateTime rectifiedAt) { this.rectifiedAt = rectifiedAt; }
 }

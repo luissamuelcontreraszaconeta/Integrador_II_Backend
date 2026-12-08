@@ -12,6 +12,8 @@ public class ResolveIncidentRequestDTO {
     private String actionsTaken;
     private String evidenceUrl;
     private String observations;
+    private String incidentCategory = "THERMAL_DEVIATION"; // THERMAL_DEVIATION | DATA_ENTRY_ERROR
+    private Double rectifiedTemperature;
 
     public ResolveIncidentRequestDTO() {}
 
@@ -32,4 +34,10 @@ public class ResolveIncidentRequestDTO {
 
     public String getObservations() { return observations; }
     public void setObservations(String observations) { this.observations = observations; }
+
+    public String getIncidentCategory() { return incidentCategory; }
+    public void setIncidentCategory(String incidentCategory) { this.incidentCategory = incidentCategory; }
+
+    public Double getRectifiedTemperature() { return rectifiedTemperature; }
+    public void setRectifiedTemperature(Double rectifiedTemperature) { this.rectifiedTemperature = rectifiedTemperature; }
 }

@@ -2,6 +2,8 @@ package com.exportrace.service;
 
 import com.exportrace.dto.ColdChainIncidentDTO;
 import com.exportrace.dto.ColdChainRecordDTO;
+import com.exportrace.dto.ColdChainSummaryDTO;
+import com.exportrace.dto.QaEvaluateIncidentRequestDTO;
 import com.exportrace.dto.ResolveIncidentRequestDTO;
 import com.exportrace.entity.*;
 import com.exportrace.repository.*;
@@ -287,7 +289,7 @@ public class ColdChainServiceTest {
     }
 
     @Test
-    @DisplayName("Rehabilitación: Tras resolución de incidencia y estabilización de frío, se rehabilita despacho")
+    @DisplayName("Rehabilitación estricta (Opción 2): RESOLVED por sí solo NO rehabilita; tras evaluación QA FAVORABLE y estabilización, se rehabilita despacho")
     void testResolveIncidentRehabilitatesLotForDispatch() {
         addConformingQA(frozenLot);
         addConformingDoc(frozenLot);
@@ -306,22 +308,45 @@ public class ColdChainServiceTest {
         critReq.setTemperature(-9.0);
         coldChainService.addTemperatureLog(frozenLot.getId(), critReq, "sensor@exportrace.pe", "SENSOR");
 
-        ColdChainIncident incident = incidentRepository.findAll().get(0);
+        ColdChainIncident incident = incidentRepository.findByLoteIdOrderByFechaCreacionDesc(frozenLot.getId()).get(0);
 
         // Estabilización de frío (-21°C)
         ColdChainRecordDTO okReq = new ColdChainRecordDTO();
         okReq.setTemperature(-21.0);
         coldChainService.addTemperatureLog(frozenLot.getId(), okReq, "qa@exportrace.pe", "QA");
 
-        // QA Resuelve técnicamente
+        // 1. Subsanación técnica (RESOLVED) — Regla estricta: RESOLVED por sí solo NO equivale a conformidad
         ResolveIncidentRequestDTO resolveReq = new ResolveIncidentRequestDTO();
         resolveReq.setTechnicalJustification("Subsanación técnica completada: verificación organoléptica sin descongelamiento superficial.");
-        resolveReq.setActionsTaken("Traslado a túnel de choque y reinspección organoléptica conforme.");
-        coldChainService.resolveIncident(incident.getId(), resolveReq, "qa_lead@exportrace.pe", "QA");
+        resolveReq.setActionsTaken("Traslado a túnel de choque y verificación térmica a -21°C.");
+        ColdChainIncidentDTO resolved = coldChainService.resolveIncident(incident.getId(), resolveReq, "admin@exportrace.pe", "ADMINISTRADOR");
+        assertEquals("RESOLVED", resolved.getStatus());
+        assertEquals("PENDING", resolved.getQaDisposition());
 
-        // Lote queda rehabilitado en READY_FOR_DISPATCH
+        ColdChainSummaryDTO pendingSummary = coldChainService.evaluateColdChainSummary(frozenLot.getId());
+        assertEquals("PENDING_QA_EVALUATION", pendingSummary.getCurrentComplianceState());
+        assertFalse(pendingSummary.isDispatchEligible());
+
+        Lot stillObservedLot = lotRepository.findById(frozenLot.getId()).orElseThrow();
+        assertEquals(LotStatus.OBSERVED.name(), stillObservedLot.getEstado());
+        assertThrows(ResponseStatusException.class, () -> stateMachineService.validateCanBeDispatched(stillObservedLot));
+
+        // 2. Evaluación explícita FAVORABLE por QA autorizado
+        QaEvaluateIncidentRequestDTO qaEval = new QaEvaluateIncidentRequestDTO(
+                "FAVORABLE",
+                "Evaluación sanitaria QA favorable: producto estabilizado a -21.0°C sin pérdida organoléptica.",
+                false
+        );
+        ColdChainIncidentDTO evaluated = coldChainService.evaluateIncidentByQa(incident.getId(), qaEval, "qa_lead@exportrace.pe", "QA");
+        assertEquals("FAVORABLE", evaluated.getQaDisposition());
+
+        // Lote queda rehabilitado vía LotStateMachineService en READY_FOR_DISPATCH
         Lot rehabilitatedLot = lotRepository.findById(frozenLot.getId()).orElseThrow();
         assertEquals(LotStatus.READY_FOR_DISPATCH.name(), rehabilitatedLot.getEstado());
+
+        ColdChainSummaryDTO compliantSummary = coldChainService.evaluateColdChainSummary(frozenLot.getId());
+        assertEquals("CONFORME_REMEDIATED", compliantSummary.getCurrentComplianceState());
+        assertTrue(compliantSummary.isDispatchEligible());
 
         // Ahora sí se permite despacho
         assertDoesNotThrow(() -> {

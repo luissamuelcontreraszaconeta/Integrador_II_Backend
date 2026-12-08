@@ -148,6 +148,32 @@ public class SuperAdminController {
         }
     }
 
+    // 4b. Permisos Granulares Individuales por Usuario (user_permissions — RC.4 SoD)
+    @GetMapping("/users/{id}/permissions")
+    public ResponseEntity<Map<String, Object>> getUserPermissions(@PathVariable Long id) {
+        return ResponseEntity.ok(superAdminService.getUserPermissions(id));
+    }
+
+    @PutMapping("/users/{id}/permissions")
+    public ResponseEntity<?> updateUserPermissions(@PathVariable Long id,
+                                                   @RequestBody Map<String, Object> body,
+                                                   Authentication auth,
+                                                   HttpServletRequest request) {
+        try {
+            String adminEmail = auth != null ? auth.getName() : "superadmin@exportrace.pe";
+            @SuppressWarnings("unchecked")
+            List<String> permissions = body != null && body.get("permissions") instanceof List<?>
+                    ? ((List<?>) body.get("permissions")).stream().map(Object::toString).toList()
+                    : List.of();
+            String reason = body != null && body.get("reason") != null ? body.get("reason").toString() : null;
+            return ResponseEntity.ok(superAdminService.updateUserPermissions(id, permissions, reason, adminEmail, request));
+        } catch (org.springframework.security.access.AccessDeniedException e) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.FORBIDDEN).body(Map.of("message", e.getMessage()));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
+        }
+    }
+
     // 5. Historial de Actividad del Usuario
     @GetMapping("/users/{id}/history")
     public ResponseEntity<Page<AuditLogDTO>> getUserHistory(

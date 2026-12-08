@@ -37,7 +37,13 @@ public class LotService {
     private ColdChainRecordRepository coldChainRepository;
 
     @Autowired
+    private ColdChainService coldChainService;
+
+    @Autowired
     private DocumentRepository documentRepository;
+
+    @Autowired
+    private DocumentService documentService;
 
     @Autowired
     private SanitaryCertificationRepository certificationRepository;
@@ -104,10 +110,11 @@ public class LotService {
         SanitaryCertification cert = certificationRepository.findByLoteId(lot.getId()).orElse(null);
         Dispatch dispatch = dispatchRepository.findByLoteId(lot.getId()).orElse(null);
         List<ColdChainRecord> coldRecords = coldChainRepository.findByLoteIdOrderByFechaHoraDesc(lot.getId());
-        boolean hasCriticalCold = coldRecords.stream().anyMatch(c -> "CRITICAL".equalsIgnoreCase(c.getEstadoMedicion()));
-        int docCount = documentRepository.findByLoteId(lot.getId()).size();
+        ColdChainSummaryDTO coldSummary = coldChainService.evaluateColdChainSummary(lot);
+        List<Document> lotDocs = documentRepository.findByLoteId(lot.getId());
+        int operationalP0DocCount = documentService.hasCompleteActiveP0DocumentMetadata(lotDocs) ? 2 : 0;
 
-        return new PublicTraceabilityDTO(lot, qa, cert, dispatch, coldRecords, hasCriticalCold, docCount);
+        return new PublicTraceabilityDTO(lot, qa, cert, dispatch, coldRecords, coldSummary, operationalP0DocCount);
     }
 
     @Transactional
@@ -462,9 +469,13 @@ public class LotService {
             dto.setQa(new QAInspectionDTO(inspections.get(inspections.size() - 1)));
         }
 
-        // Map Cold Chain logs
+        // Map Cold Chain logs, incidents, thermal profile & authoritative compliance summary (OBS-RC4-02)
         List<ColdChainRecord> ccrList = coldChainRepository.findByLoteIdOrderByFechaHoraDesc(lot.getId());
         dto.setColdChainLogs(ccrList.stream().map(ColdChainRecordDTO::new).toList());
+        dto.setColdChainIncidents(coldChainService.getIncidentsByLotId(lot.getId()));
+        ColdChainSummaryDTO coldSummary = coldChainService.evaluateColdChainSummary(lot);
+        dto.setColdChainSummary(coldSummary);
+        dto.setThermalProfile(coldSummary.getThermalProfile());
 
         // Map Documents
         List<Document> docList = documentRepository.findByLoteId(lot.getId());
@@ -495,28 +506,34 @@ public class LotService {
             dto.setDispatchInfo(dispMap);
         }
 
-        // Compute Validation & Timeline from current relational state
-        List<Document> activeDocs = docList.stream()
-                .filter(d -> !Boolean.FALSE.equals(d.getActive()))
-                .toList();
+        // Compute Validation & Timeline from current relational state (single source of truth: coldSummary & active P0 docs)
         boolean hasProd = dto.getProduction() != null && dto.getProduction().getQuantity() != null && dto.getProduction().getQuantity() > 0;
         boolean hasQaConforme = dto.getQa() != null && "CONFORME".equalsIgnoreCase(dto.getQa().getOrganolepticResult());
-        boolean hasColdOk = !ccrList.isEmpty() && ccrList.stream().noneMatch(c -> "CRITICAL".equalsIgnoreCase(c.getEstadoMedicion()));
-        boolean hasDocs = !activeDocs.isEmpty();
+        boolean hasColdOk = coldSummary.isCompliant();
+        boolean hasDocs = documentService.hasCompleteActiveP0DocumentMetadata(docList);
         boolean isAllPass = hasProd && hasQaConforme && hasColdOk && hasDocs;
+
+        Double optMax = coldSummary.getThermalProfile() != null && coldSummary.getThermalProfile().getOptimalMax() != null
+                ? coldSummary.getThermalProfile().getOptimalMax()
+                : -18.0;
+        String coldValidationLabel = String.format(java.util.Locale.US, "Cadena de frío conforme (óptimo ≤ %.1f°C)", optMax);
 
         java.util.List<java.util.Map<String, Object>> valItems = java.util.List.of(
                 java.util.Map.of("key", "prod", "label", "Información de producción completa", "status", hasProd ? "PASS" : "FAIL"),
                 java.util.Map.of("key", "qa", "label", "Control de calidad QA registrado y conforme", "status", hasQaConforme ? "PASS" : (dto.getQa() != null ? "FAIL" : "PENDING")),
-                java.util.Map.of("key", "cold", "label", "Cadena de frío con lecturas normales (< -18°C)", "status", hasColdOk ? "PASS" : (ccrList.isEmpty() ? "PENDING" : "FAIL")),
+                java.util.Map.of("key", "cold", "label", coldValidationLabel, "status", hasColdOk ? "PASS" : (ccrList.isEmpty() ? "PENDING" : "FAIL")),
                 java.util.Map.of("key", "docs", "label", "Documentación obligatoria adjunta (Declaración Jurada, Pesaje)", "status", hasDocs ? "PASS" : "PENDING")
         );
+        java.util.List<String> valObservations = new java.util.ArrayList<>();
+        if (!hasColdOk && coldSummary.getBlockingReason() != null) {
+            valObservations.add(coldSummary.getBlockingReason());
+        }
         java.util.Map<String, Object> validationMap = new java.util.LinkedHashMap<>();
         validationMap.put("isValidated", isAllPass);
         validationMap.put("validatedAt", dto.getUpdatedAt());
         validationMap.put("validatedBy", "Motor ExporTrace P0");
         validationMap.put("items", valItems);
-        validationMap.put("observations", java.util.List.of());
+        validationMap.put("observations", valObservations);
         dto.setValidation(validationMap);
 
         String st = lot.getEstado() != null ? lot.getEstado() : "REGISTERED";

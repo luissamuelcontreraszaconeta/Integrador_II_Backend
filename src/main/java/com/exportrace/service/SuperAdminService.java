@@ -36,6 +36,9 @@ public class SuperAdminService {
     private UserModuleAccessRepository userModuleAccessRepository;
 
     @Autowired
+    private UserPermissionRepository userPermissionRepository;
+
+    @Autowired
     private AuditLogRepository auditLogRepository;
 
     @Autowired
@@ -396,5 +399,117 @@ public class SuperAdminService {
         );
 
         return getUserModules(userId);
+    }
+
+    public Map<String, Object> getUserPermissions(Long userId) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new RuntimeException("Usuario no encontrado con ID: " + userId));
+
+        Set<String> inherited = user.getRole() != null && user.getRole().getPermissions() != null
+                ? user.getRole().getPermissions().stream()
+                    .filter(p -> Boolean.TRUE.equals(p.getActivo()))
+                    .map(Permission::getCodigo)
+                    .collect(Collectors.toCollection(LinkedHashSet::new))
+                : new LinkedHashSet<>();
+
+        List<UserPermission> activeIndividual = userPermissionRepository.findByUserIdAndActivoTrue(userId);
+        List<String> individualCodes = activeIndividual.stream()
+                .filter(up -> up.getPermission() != null && Boolean.TRUE.equals(up.getPermission().getActivo()))
+                .map(up -> up.getPermission().getCodigo())
+                .distinct()
+                .toList();
+
+        Set<String> effective = new LinkedHashSet<>(inherited);
+        effective.addAll(individualCodes);
+
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("userId", user.getId());
+        res.put("email", user.getEmail());
+        res.put("role", user.getRole() != null ? user.getRole().getNombre() : null);
+        res.put("inheritedPermissions", new ArrayList<>(inherited));
+        res.put("individualPermissions", individualCodes);
+        res.put("effectivePermissions", new ArrayList<>(effective));
+        return res;
+    }
+
+    @Transactional
+    public Map<String, Object> updateUserPermissions(Long userId, List<String> permissionCodes, String reason,
+                                                     String superAdminEmail, HttpServletRequest request) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new RuntimeException("Usuario no encontrado con ID: " + userId));
+
+        User superAdmin = userRepository.findByEmail(superAdminEmail).orElse(null);
+        Long superAdminId = superAdmin != null ? superAdmin.getId() : null;
+        String superAdminName = superAdmin != null ? superAdmin.getNombre() : "SUPERADMIN";
+
+        List<UserPermission> current = userPermissionRepository.findByUserId(userId);
+        String prevCodesStr = current.stream()
+                .filter(up -> Boolean.TRUE.equals(up.getActivo()) && up.getPermission() != null)
+                .map(up -> up.getPermission().getCodigo())
+                .sorted()
+                .collect(Collectors.joining(", "));
+
+        Set<String> targetCodes = permissionCodes != null
+                ? permissionCodes.stream()
+                    .filter(Objects::nonNull)
+                    .map(c -> c.trim().toUpperCase())
+                    .filter(c -> !c.isBlank())
+                    .collect(Collectors.toCollection(LinkedHashSet::new))
+                : new LinkedHashSet<>();
+
+        for (UserPermission existing : current) {
+            if (existing.getPermission() != null && !targetCodes.contains(existing.getPermission().getCodigo())) {
+                if (Boolean.TRUE.equals(existing.getActivo())) {
+                    existing.setActivo(false);
+                    userPermissionRepository.save(existing);
+                }
+            }
+        }
+
+        String safeReason = (reason != null && !reason.isBlank())
+                ? reason.trim()
+                : "Asignación individual de permiso granular gestionada por SUPERADMIN";
+
+        for (String code : targetCodes) {
+            if ("SUPERADMIN_ACCESS".equalsIgnoreCase(code)) {
+                throw new org.springframework.security.access.AccessDeniedException(
+                        "No está permitido asignar SUPERADMIN_ACCESS mediante permisos individuales.");
+            }
+            Permission perm = permissionRepository.findByCodigo(code)
+                    .orElseThrow(() -> new RuntimeException("Permiso no válido en el catálogo RBAC: " + code));
+
+            Optional<UserPermission> existingOpt = userPermissionRepository.findByUserIdAndPermissionId(userId, perm.getId());
+            if (existingOpt.isPresent()) {
+                UserPermission up = existingOpt.get();
+                up.setActivo(true);
+                up.setGrantedBy(superAdminEmail);
+                up.setReason(safeReason);
+                userPermissionRepository.save(up);
+            } else {
+                userPermissionRepository.save(new UserPermission(user, perm, superAdminEmail, safeReason));
+            }
+        }
+
+        String newCodesStr = targetCodes.stream().sorted().collect(Collectors.joining(", "));
+        if (!prevCodesStr.equals(newCodesStr)) {
+            sessionService.revokeAllUserSessions(userId, "MODIFICACION_PERMISOS_INDIVIDUALES", superAdminName, request);
+        }
+
+        auditService.logAction(
+                superAdminId,
+                superAdminName,
+                "SUPERADMIN",
+                "USER_PERMISSIONS_UPDATED",
+                "SEGURIDAD",
+                "UserPermission",
+                String.valueOf(user.getId()),
+                "Actualización de permisos granulares individuales para " + user.getEmail() + ". Motivo: " + safeReason,
+                prevCodesStr,
+                newCodesStr,
+                "EXITOSO",
+                request
+        );
+
+        return getUserPermissions(userId);
     }
 }

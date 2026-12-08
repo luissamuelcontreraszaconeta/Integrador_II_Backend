@@ -3,8 +3,10 @@ package com.exportrace.config;
 import com.exportrace.entity.Permission;
 import com.exportrace.entity.User;
 import com.exportrace.entity.UserModuleAccess;
+import com.exportrace.entity.UserPermission;
 import com.exportrace.entity.UserSession;
 import com.exportrace.repository.UserModuleAccessRepository;
+import com.exportrace.repository.UserPermissionRepository;
 import com.exportrace.repository.UserRepository;
 import com.exportrace.repository.UserSessionRepository;
 import com.exportrace.util.JwtUtil;
@@ -37,6 +39,9 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 
     @Autowired
     private UserModuleAccessRepository userModuleAccessRepository;
+
+    @Autowired
+    private UserPermissionRepository userPermissionRepository;
 
     @Autowired
     private UserSessionRepository userSessionRepository;
@@ -86,6 +91,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                         // Enforce active status immediately
                         if (Boolean.TRUE.equals(user.getActivo())) {
                             List<GrantedAuthority> authorities = new ArrayList<>();
+                            java.util.Set<String> grantedCodes = new java.util.LinkedHashSet<>();
 
                             if (user.getRole() != null) {
                                 String roleName = user.getRole().getNombre();
@@ -93,10 +99,20 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 
                                 if (user.getRole().getPermissions() != null) {
                                     for (Permission perm : user.getRole().getPermissions()) {
-                                        if (Boolean.TRUE.equals(perm.getActivo())) {
+                                        if (Boolean.TRUE.equals(perm.getActivo()) && grantedCodes.add(perm.getCodigo())) {
                                             authorities.add(new SimpleGrantedAuthority(perm.getCodigo()));
                                         }
                                     }
+                                }
+                            }
+
+                            // Add individual granular permission grants (user_permissions — RC.4 SoD)
+                            List<UserPermission> individualPerms = userPermissionRepository.findByUserIdAndActivoTrue(user.getId());
+                            for (UserPermission up : individualPerms) {
+                                if (up.getPermission() != null
+                                        && Boolean.TRUE.equals(up.getPermission().getActivo())
+                                        && grantedCodes.add(up.getPermission().getCodigo())) {
+                                    authorities.add(new SimpleGrantedAuthority(up.getPermission().getCodigo()));
                                 }
                             }
 

@@ -34,7 +34,7 @@ public class CertificationController {
     }
 
     @PostMapping("/lot/{lotId}/request")
-    @PreAuthorize("hasAuthority('CERTIFICATION_MANAGE') or hasAuthority('MODULE_CERTIFICACION') or hasAnyRole('LOGISTICA', 'ADMINISTRADOR', 'SUPERADMIN')")
+    @PreAuthorize("hasAuthority('CERTIFICATION_MANAGE') or hasAnyRole('LOGISTICA', 'ADMINISTRADOR', 'SUPERADMIN')")
     public ResponseEntity<SanitaryCertification> requestCertification(@PathVariable Long lotId, Authentication authentication) {
         String email = authentication != null ? authentication.getName() : "logistica@exportrace.pe";
         SanitaryCertification cert = certificationService.requestCertification(lotId, email);
@@ -42,7 +42,7 @@ public class CertificationController {
     }
 
     @PostMapping("/lot/{lotId}/approve")
-    @PreAuthorize("hasAuthority('CERTIFICATION_MANAGE') or hasAuthority('MODULE_CERTIFICACION') or hasAnyRole('LOGISTICA', 'ADMINISTRADOR', 'SUPERADMIN')")
+    @PreAuthorize("hasAuthority('CERTIFICATION_MANAGE') or hasAnyRole('LOGISTICA', 'ADMINISTRADOR', 'SUPERADMIN')")
     public ResponseEntity<SanitaryCertification> approveCertification(
             @PathVariable Long lotId,
             @RequestBody(required = false) Map<String, String> body,
@@ -54,7 +54,7 @@ public class CertificationController {
     }
 
     @PostMapping("/lot/{lotId}/enable-dispatch")
-    @PreAuthorize("hasAuthority('CERTIFICATION_MANAGE') or hasAuthority('MODULE_CERTIFICACION') or hasAnyRole('LOGISTICA', 'ADMINISTRADOR', 'SUPERADMIN')")
+    @PreAuthorize("hasAuthority('CERTIFICATION_MANAGE') or hasAnyRole('LOGISTICA', 'ADMINISTRADOR', 'SUPERADMIN')")
     public ResponseEntity<Lot> enableForDispatch(@PathVariable Long lotId, Authentication authentication) {
         String email = authentication != null ? authentication.getName() : "logistica@exportrace.pe";
         Lot lot = certificationService.enableForDispatch(lotId, email);

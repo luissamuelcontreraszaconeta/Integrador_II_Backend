@@ -2,6 +2,7 @@ package com.exportrace.controller;
 
 import com.exportrace.dto.CreateIncidentRequest;
 import com.exportrace.dto.IncidentDTO;
+import com.exportrace.dto.SupportAttachmentDTO;
 import com.exportrace.service.IncidentService;
 import com.exportrace.service.IncidentSyncService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -43,10 +44,23 @@ public class IncidentController {
     public ResponseEntity<IncidentDTO> createIncidentWithAttachment(
             @Valid @RequestPart("request") CreateIncidentRequest request,
             @RequestPart(value = "file", required = false) MultipartFile file,
+            @RequestPart(value = "files", required = false) List<MultipartFile> files,
+            @RequestPart(value = "visibility", required = false) String visibility,
             Authentication authentication,
             HttpServletRequest httpRequest) {
         String userEmail = authentication != null ? authentication.getName() : null;
-        IncidentDTO created = incidentService.createIncident(request, file, userEmail, httpRequest);
+        List<MultipartFile> combined = new java.util.ArrayList<>();
+        if (file != null && !file.isEmpty()) {
+            combined.add(file);
+        }
+        if (files != null) {
+            for (MultipartFile mf : files) {
+                if (mf != null && !mf.isEmpty()) {
+                    combined.add(mf);
+                }
+            }
+        }
+        IncidentDTO created = incidentService.createIncident(request, combined, visibility, userEmail, httpRequest);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
@@ -54,11 +68,48 @@ public class IncidentController {
     public ResponseEntity<IncidentDTO> uploadIncidentAttachment(
             @PathVariable Long id,
             @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "visibility", required = false) String visibility,
             Authentication authentication,
             HttpServletRequest httpRequest) {
         String userEmail = authentication != null ? authentication.getName() : null;
-        IncidentDTO updated = incidentService.uploadAttachment(id, file, userEmail, httpRequest);
+        IncidentDTO updated = incidentService.uploadAttachments(id, List.of(file), visibility, userEmail, httpRequest);
         return ResponseEntity.ok(updated);
+    }
+
+    @PostMapping(value = "/incidents/{id}/attachments", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<IncidentDTO> uploadIncidentAttachments(
+            @PathVariable Long id,
+            @RequestParam("files") List<MultipartFile> files,
+            @RequestParam(value = "visibility", required = false) String visibility,
+            Authentication authentication,
+            HttpServletRequest httpRequest) {
+        String userEmail = authentication != null ? authentication.getName() : null;
+        IncidentDTO updated = incidentService.uploadAttachments(id, files, visibility, userEmail, httpRequest);
+        return ResponseEntity.ok(updated);
+    }
+
+    @GetMapping("/incidents/{id}/attachments")
+    public ResponseEntity<List<SupportAttachmentDTO>> listIncidentAttachments(
+            @PathVariable Long id,
+            Authentication authentication,
+            HttpServletRequest httpRequest) {
+        String userEmail = authentication != null ? authentication.getName() : null;
+        return ResponseEntity.ok(incidentService.listAttachments(id, userEmail, httpRequest));
+    }
+
+    @GetMapping("/incidents/{id}/attachments/{attachmentId}/download")
+    public ResponseEntity<Resource> downloadIncidentAttachmentById(
+            @PathVariable Long id,
+            @PathVariable Long attachmentId,
+            Authentication authentication,
+            HttpServletRequest httpRequest) {
+        String userEmail = authentication != null ? authentication.getName() : null;
+        IncidentService.AttachmentDownload download =
+                incidentService.downloadAttachmentById(id, attachmentId, userEmail, httpRequest);
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(download.mimeType()))
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + download.originalName() + "\"")
+                .body(download.resource());
     }
 
     @GetMapping("/incidents/{id}/attachment")

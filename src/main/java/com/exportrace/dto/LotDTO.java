@@ -17,6 +17,9 @@ public class LotDTO {
     private QAInspectionDTO qa;
     private List<QAInspectionDTO> qaInspections = new ArrayList<>();
     private List<ColdChainRecordDTO> coldChainLogs = new ArrayList<>();
+    private List<ColdChainIncidentDTO> coldChainIncidents = new ArrayList<>();
+    private ColdChainSummaryDTO coldChainSummary;
+    private ThermalProfileDTO thermalProfile;
     private List<LotDocumentDTO> documents = new ArrayList<>();
     private String qrToken;
     private String certificationId;
@@ -73,6 +76,15 @@ public class LotDTO {
 
     public List<ColdChainRecordDTO> getColdChainLogs() { return coldChainLogs; }
     public void setColdChainLogs(List<ColdChainRecordDTO> coldChainLogs) { this.coldChainLogs = coldChainLogs; }
+
+    public List<ColdChainIncidentDTO> getColdChainIncidents() { return coldChainIncidents; }
+    public void setColdChainIncidents(List<ColdChainIncidentDTO> coldChainIncidents) { this.coldChainIncidents = coldChainIncidents; }
+
+    public ColdChainSummaryDTO getColdChainSummary() { return coldChainSummary; }
+    public void setColdChainSummary(ColdChainSummaryDTO coldChainSummary) { this.coldChainSummary = coldChainSummary; }
+
+    public ThermalProfileDTO getThermalProfile() { return thermalProfile; }
+    public void setThermalProfile(ThermalProfileDTO thermalProfile) { this.thermalProfile = thermalProfile; }
 
     public List<LotDocumentDTO> getDocuments() { return documents; }
     public void setDocuments(List<LotDocumentDTO> documents) { this.documents = documents; }

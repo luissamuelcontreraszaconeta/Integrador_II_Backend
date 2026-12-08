@@ -60,6 +60,29 @@ public class PublicTraceabilityDTO {
             List<ColdChainRecord> coldRecords,
             boolean hasColdChainAlert,
             int docCount) {
+        this(lot, qa, cert, dispatch, coldRecords, hasColdChainAlert, null, docCount);
+    }
+
+    public PublicTraceabilityDTO(
+            Lot lot,
+            QualityInspection qa,
+            SanitaryCertification cert,
+            Dispatch dispatch,
+            List<ColdChainRecord> coldRecords,
+            ColdChainSummaryDTO coldSummary,
+            int docCount) {
+        this(lot, qa, cert, dispatch, coldRecords, coldSummary != null && !coldSummary.isCompliant(), coldSummary, docCount);
+    }
+
+    private PublicTraceabilityDTO(
+            Lot lot,
+            QualityInspection qa,
+            SanitaryCertification cert,
+            Dispatch dispatch,
+            List<ColdChainRecord> coldRecords,
+            boolean hasColdChainAlert,
+            ColdChainSummaryDTO coldSummary,
+            int docCount) {
 
         this.valid = true;
         this.authentic = true;
@@ -92,9 +115,39 @@ public class PublicTraceabilityDTO {
             this.estadoCalidad = "PENDIENTE";
         }
 
-        // Estado Cadena de Frío resumido
+        // Estado Cadena de Frío resumido (fuente única de verdad ColdChainSummaryDTO - OBS-RC4-02)
         int coldChainCount = coldRecords != null ? coldRecords.size() : 0;
-        if (coldChainCount > 0) {
+        if (coldSummary != null) {
+            String state = coldSummary.getCurrentComplianceState() != null ? coldSummary.getCurrentComplianceState() : "NO_DATA";
+            Double latestTemp = coldSummary.getLatestTemperature();
+            String latestStr = latestTemp != null ? String.format(java.util.Locale.US, "%.1f°C", latestTemp) : "N/A";
+            switch (state) {
+                case "CONFORME":
+                    this.estadoCadenaFrio = "CONFORME";
+                    this.resumenCadenaFrio = String.format(java.util.Locale.US, "CONFORME (%d lecturas, última: %s)", coldChainCount, latestStr);
+                    break;
+                case "CONFORME_REMEDIATED":
+                    this.estadoCadenaFrio = "CONFORME_CON_REMEDIACION";
+                    this.resumenCadenaFrio = String.format(java.util.Locale.US, "CONFORME TRAS REMEDIACIÓN VERIFICADA POR QA (%d lecturas, última: %s)", coldChainCount, latestStr);
+                    break;
+                case "CONFORME_RECTIFIED":
+                    this.estadoCadenaFrio = "CONFORME_CON_RECTIFICACION";
+                    this.resumenCadenaFrio = String.format(java.util.Locale.US, "CONFORME CON RECTIFICACIÓN AUDITADA POR QA (%d lecturas, última: %s)", coldChainCount, latestStr);
+                    break;
+                case "PENDING_QA_EVALUATION":
+                    this.estadoCadenaFrio = "PENDIENTE_EVALUACION_QA";
+                    this.resumenCadenaFrio = String.format(java.util.Locale.US, "SUBSANACIÓN PENDIENTE DE EVALUACIÓN QA (%d lecturas, última: %s)", coldChainCount, latestStr);
+                    break;
+                case "NO_DATA":
+                    this.estadoCadenaFrio = "PENDIENTE";
+                    this.resumenCadenaFrio = "PENDIENTE DE REGISTRO";
+                    break;
+                default:
+                    this.estadoCadenaFrio = "ALERTA_TERMICA";
+                    this.resumenCadenaFrio = String.format(java.util.Locale.US, "OBSERVADA (%d lecturas registradas, estado: %s)", coldChainCount, state);
+                    break;
+            }
+        } else if (coldChainCount > 0) {
             this.estadoCadenaFrio = hasColdChainAlert ? "ALERTA_TERMICA" : "CONFORME";
             Double minTemp = coldRecords.stream()
                     .map(ColdChainRecord::getTemperaturaCelsius)
